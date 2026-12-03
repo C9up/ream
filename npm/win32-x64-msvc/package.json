@@ -1,6 +1,6 @@
 {
   "name": "@c9up/ream-win32-x64-msvc",
-  "version": "0.2.32",
+  "version": "0.2.33",
   "description": "The win32-x64-msvc native engine of @c9up/ream, installed by it as an optional dependency.",
   "os": [
     "win32"

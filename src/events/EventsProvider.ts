@@ -1,5 +1,7 @@
 import { callNativeAsync } from '../errors/native.js'
-import { checkEventsConfig } from './config.js'
+import { checkEventsConfig, type ResolvedOutboxConfig } from './config.js'
+import { Outbox } from './durable/Outbox.js'
+import { OutboxRelay } from './durable/OutboxRelay.js'
 import { BaseEvent, Emitter } from './Emitter.js'
 import { EventBus } from './native.js'
 import { setEmitter } from './services/main.js'
@@ -31,12 +33,15 @@ export interface EventsAppContext {
 
 export default class EventsProvider {
   #emitter: Emitter | undefined
+  #outboxConfig: ResolvedOutboxConfig | undefined
+  #relay: OutboxRelay | undefined
 
   constructor(protected app: EventsAppContext) {}
 
   register() {
     // Refused here, at boot: an option nothing honours must not be ignored.
-    checkEventsConfig(this.app.config?.get('events'))
+    const config = checkEventsConfig(this.app.config?.get('events'))
+    this.#outboxConfig = config.outbox
     this.app.container.singleton(EventBus, () => new EventBus())
     this.app.container.singleton('bus', () => this.app.container.resolve<EventBus>(EventBus))
 
@@ -55,6 +60,30 @@ export default class EventsProvider {
     this.app.container.singleton('emitter', () => this.app.container.resolve<Emitter>(Emitter))
     // Primary public token — `ctx.events` and `container.resolve('events')`.
     this.app.container.singleton('events', () => this.app.container.resolve<Emitter>(Emitter))
+
+    const outbox = this.#outboxConfig
+    if (outbox !== undefined) {
+      this.app.container.singleton(Outbox, async () => {
+        const [emitter, store, guard] = await Promise.all([
+          this.app.container.resolve<Emitter>(Emitter),
+          outbox.store(),
+          outbox.guard(),
+        ])
+        return new Outbox({
+          emitter,
+          store,
+          guard,
+          graceMs: outbox.graceMs,
+          leaseMs: outbox.leaseMs,
+          retry: {
+            minDelayMs: outbox.minDelayMs,
+            maxDelayMs: outbox.maxDelayMs,
+            maxAttempts: outbox.maxAttempts,
+          },
+        })
+      })
+      this.app.container.singleton('outbox', () => this.app.container.resolve<Outbox>(Outbox))
+    }
   }
 
   async boot() {
@@ -63,12 +92,29 @@ export default class EventsProvider {
     setEmitter(this.#emitter)
   }
 
+  /** Start the outbox relay, once the app is up (the scheduler starts here too). */
+  async ready() {
+    const config = this.#outboxConfig
+    if (config === undefined || this.#relay !== undefined) return
+    const outbox = await this.app.container.resolve<Outbox>(Outbox)
+    this.#relay = new OutboxRelay(outbox, {
+      batchSize: config.batchSize,
+      pollIntervalMs: config.pollIntervalMs,
+      retentionMs: config.retentionMs,
+    })
+    this.#relay.start()
+  }
+
   /**
    * Release what the bus holds: every listener, wildcard subscription and
    * request handler. A subscription keeps a JavaScript callback alive in the
    * Rust router, so a provider that only forgot the emitter left them there.
    */
   async shutdown() {
+    // The relay first: the round in progress still needs the listeners.
+    const relay = this.#relay
+    this.#relay = undefined
+    await relay?.stop()
     if (!this.#emitter) return
     BaseEvent.resetEmitter(this.#emitter)
     this.#emitter.clearAllListeners()

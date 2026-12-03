@@ -15,6 +15,7 @@ import type { Application } from '../Application.js'
 import type { ConfigStore } from '../ConfigLoader.js'
 import type { Console } from '../console/Console.js'
 import type { Kernel } from '../console/Kernel.js'
+import type { Outbox } from '../events/durable/Outbox.js'
 import type { Emitter } from '../events/Emitter.js'
 import type { HttpContext } from '../http/HttpContext.js'
 import type { MiddlewareRegistry } from '../middleware/Pipeline.js'
@@ -85,6 +86,8 @@ export interface ContainerBindings {
   middleware: MiddlewareRegistry
   /** Migration sources contributed by data packages (atlas, eon, ...). */
   migrations: MigrationRegistry
+  /** The transactional outbox, bound when `config/events.ts` declares `outbox`. */
+  outbox: Outbox
   /** The HTTP router. */
   router: Router
   /** The HTTP server. */

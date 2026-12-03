@@ -9,12 +9,35 @@
  * low-level native binding, exposed for advanced use.
  */
 
-export type { EventsConfig } from './config.js'
+export type { Duration, EventsConfig, EventsOutboxConfig } from './config.js'
 export { defineConfig } from './config.js'
+export {
+  type ClaimResult,
+  type DeliveryGuard,
+  MemoryDeliveryGuard,
+} from './durable/DeliveryGuard.js'
+export type { DomainEvent, EventData, EventEnvelope } from './durable/envelope.js'
+export { MemoryOutboxStore, MemoryOutboxTransaction } from './durable/MemoryOutboxStore.js'
+export {
+  type DeadLetter,
+  type DeadLetterEvent,
+  Outbox,
+  type OutboxOptions,
+  type OutboxRetry,
+  type OutboxRow,
+  type OutboxStore,
+} from './durable/Outbox.js'
+export { OutboxRelay, type OutboxRelayOptions } from './durable/OutboxRelay.js'
 export type { AsyncUnsubscribeFunction, UnsubscribeFunction } from './Emitter.js'
 export {
   BaseEvent,
   type ContainerResolver,
+  type DeliveryFailure,
+  type DeliveryHook,
+  type DeliveryInfo,
+  type DeliveryOptions,
+  type DeliveryReport,
+  type DurableListener,
   Emitter,
   type ListenerClass,
 } from './Emitter.js'

@@ -20,11 +20,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   E_APP_MISSING_DEFAULT_EXPORT,
+  E_EVENTS_DUPLICATE_SUBSCRIBER,
   E_EVENTS_INVALID_ARGUMENT,
   E_EVENTS_MISSING_LISTENER_METHOD,
 } from '../errors/codes.js'
 import { callNativeAsync, fromNativeError } from '../errors/native.js'
 import { safeJsonParse } from '../utils/safeJsonParse.js'
+import type { DeliveryGuard } from './durable/DeliveryGuard.js'
+import {
+  type EventData,
+  type EventEnvelope,
+  envelopeOf,
+  eventNameOf,
+  isDeliveryKey,
+} from './durable/envelope.js'
 import { type BufferedEventName, EventsBuffer } from './EventsBuffer.js'
 import type { EventBus } from './native.js'
 
@@ -109,6 +118,77 @@ export interface EmitterResolver {
   make(target: abstract new (...args: never[]) => object): Promise<object>
 }
 
+/** What a durable subscriber is told about the delivery it runs in. */
+export interface DeliveryInfo {
+  readonly type: string
+  readonly eventId: string
+  readonly occurredAt: string
+  readonly correlationId?: string
+  /** The subscriber's own name. */
+  readonly subscriber: string
+}
+
+/**
+ * A durable subscriber: a function, a listener class (its `handle`), or a
+ * `[Class | LazyImport, method?]` tuple, called with the event's data and the
+ * {@link DeliveryInfo}.
+ */
+export type DurableListener<T = unknown> =
+  | ((data: T, delivery: DeliveryInfo) => unknown)
+  | ListenerConstructor<T>
+  | ListenerTuple
+
+/** A subscriber that failed, with what it threw. */
+export interface DeliveryFailure {
+  readonly subscriber: string
+  readonly error: unknown
+}
+
+/**
+ * What one delivery did, subscriber by subscriber. A failure is reported here,
+ * never thrown: the caller (the outbox, the relay, a test) decides what to
+ * retry.
+ */
+export interface DeliveryReport {
+  readonly type: string
+  readonly eventId: string
+  /** Ran and succeeded during this delivery. */
+  readonly succeeded: readonly string[]
+  /** Ran and threw, or could not be claimed or committed. */
+  readonly failed: readonly DeliveryFailure[]
+  /** Already succeeded during an earlier delivery: not run again. */
+  readonly skipped: readonly string[]
+  /** Leased by another delivery still in progress: not run here. */
+  readonly busy: readonly string[]
+  /** The event is faked (`emitter.fake`): recorded, nothing ran. */
+  readonly faked: boolean
+  /** Every subscriber has now succeeded: nothing is left to retry. */
+  readonly complete: boolean
+}
+
+export interface DeliveryOptions {
+  /** Deduplicates per subscriber and event id. Without one, every subscriber runs. */
+  readonly guard?: DeliveryGuard
+  /** How long a claim holds before another delivery may take it over. Default 60 s. */
+  readonly leaseMs?: number
+  /**
+   * Also push the event onto the native bus for `onAny` wildcards. Default
+   * `true`; a retry passes `false` so a wildcard is not told twice.
+   */
+  readonly publish?: boolean
+}
+
+/**
+ * Wraps every durable subscriber call: run `next` inside whatever the
+ * subscriber needs (the event's tenant, a span…) and return what it returns.
+ */
+export type DeliveryHook = (
+  delivery: DeliveryInfo & { readonly data: unknown },
+  next: () => Promise<unknown>,
+) => Promise<unknown>
+
+type DurableFn = (data: unknown, delivery: DeliveryInfo) => Promise<unknown>
+
 /**
  * @deprecated Use {@link EmitterResolver}. The name now belongs to the real
  * per-request resolver exported from `@c9up/ream`, as in AdonisJS.
@@ -147,6 +227,11 @@ export class Emitter {
   readonly #anySubscriptions = new Map<AnyListener, Set<number>>()
   /** Observers told of every emission as it happens — see {@link tap}. */
   readonly #taps = new Set<(event: string, data: unknown) => void>()
+  /** Durable subscribers: event type → subscriber name → callable. */
+  readonly #subscribers = new Map<string, Map<string, DurableFn>>()
+  /** The class a durable event type was subscribed with, so `fake([Class])` catches its deliveries. */
+  readonly #subscribedClasses = new Map<string, EventConstructor>()
+  readonly #deliveryHooks: DeliveryHook[] = []
 
   constructor(bus: EventBus, resolver?: EmitterResolver) {
     this.#bus = bus
@@ -296,6 +381,9 @@ export class Emitter {
    */
   clearAllListeners(): void {
     this.#listeners.clear()
+    this.#subscribers.clear()
+    this.#subscribedClasses.clear()
+    this.#deliveryHooks.length = 0
     const ids = [...this.#anySubscriptions.values()].flatMap((set) => [...set])
     this.#anySubscriptions.clear()
     for (const id of ids) {
@@ -351,23 +439,23 @@ export class Emitter {
     if (isListenerTuple(listener)) {
       const [target, method = 'handle'] = listener
       if (isConstructor(target)) {
-        return async (data) => this.#callListener(target, method, data)
+        return async (data) => this.#callListener(target, method, [data])
       }
       // Lazy: imported on first use and kept, so the module and what it
       // pulls in (mailers, queues) stay out of the boot path.
       let imported: AnyListenerConstructor | undefined
       return async (data) => {
         imported ??= await importDefault(target)
-        return this.#callListener(imported, method, data)
+        return this.#callListener(imported, method, [data])
       }
     }
     if (isListenerClass(listener)) {
-      return async (data) => this.#callListener(listener, 'handle', data)
+      return async (data) => this.#callListener(listener, 'handle', [data])
     }
     if (isConstructor(listener)) {
       // A class with no `handle`: the call below names the problem instead of
       // invoking a constructor as a function.
-      return async (data) => this.#callListener(listener, 'handle', data)
+      return async (data) => this.#callListener(listener, 'handle', [data])
     }
     return async (data) => listener(data)
   }
@@ -376,7 +464,7 @@ export class Emitter {
   async #callListener(
     target: AnyListenerConstructor,
     method: string,
-    data: unknown,
+    args: readonly unknown[],
   ): Promise<unknown> {
     const instance = this.#resolver
       ? await this.#resolver.make(target)
@@ -385,7 +473,7 @@ export class Emitter {
     if (typeof handler !== 'function') {
       throw new E_EVENTS_MISSING_LISTENER_METHOD([method, String(Reflect.get(target, 'name'))])
     }
-    return Reflect.apply(handler, instance, [data])
+    return Reflect.apply(handler, instance, args)
   }
 
   // ─── Emit ─────────────────────────────────────────────────
@@ -524,8 +612,7 @@ export class Emitter {
     const EventClass: unknown = event.constructor
     // Only an object without a prototype chain has none; nothing listens to it.
     if (!isEventConstructor(EventClass)) return
-    const eventName: unknown = Reflect.get(EventClass, 'eventName')
-    const name = typeof eventName === 'string' ? eventName : classToEventName(EventClass)
+    const name = eventNameOf(EventClass)
     this.#notifyTaps(name, event)
     // Faked by the class, as AdonisJS does — `fake([TaskDeclared])` catches
     // `new TaskDeclared(...).emit()`.
@@ -542,6 +629,240 @@ export class Emitter {
     // for string events. Reached unconditionally: a listener failure above no
     // longer skips it.
     this.#publishToBus(name, event)
+  }
+
+  // ─── Durable subscribers and deliveries ───────────────────
+  //
+  // No AdonisJS counterpart: `@adonisjs/events` is in-memory only and has no
+  // delivery report, deduplication or outbox. This is an addition next to the
+  // AdonisJS surface above, which it leaves unchanged.
+
+  /**
+   * Register a durable subscriber under a stable name.
+   *
+   *   emitter.subscribe(TaskCompleted, 'scoring.rescore', (data, delivery) => { ... })
+   *   emitter.subscribe('task.completed', 'audit.log', [AuditListener, 'handle'])
+   *
+   * A durable subscriber runs on {@link deliver} (and the outbox's deliveries),
+   * not on `emit`: it may run again on a retry, which a plain listener is not
+   * written for. It receives the event's data through JSON (see
+   * {@link EventData}), the same whether the event comes from the fast path or
+   * from a stored row.
+   *
+   * The name is the deduplication key with the event id: keep it stable across
+   * deploys. The same name twice on one event is refused.
+   */
+  subscribe<T>(
+    event: EventConstructor<T>,
+    name: string,
+    listener: DurableListener<EventData<T>>,
+  ): UnsubscribeFunction
+  subscribe<T = unknown>(
+    event: string,
+    name: string,
+    listener: DurableListener<T>,
+  ): UnsubscribeFunction
+  subscribe(event: EventKey, name: string, listener: DurableListener): UnsubscribeFunction {
+    if (!isDeliveryKey(name)) {
+      throw new E_EVENTS_INVALID_ARGUMENT([
+        'A subscriber name must be 1 to 200 characters without control characters',
+      ])
+    }
+    const type = typeof event === 'string' ? event : eventNameOf(event)
+    if (!isDeliveryKey(type)) {
+      throw new E_EVENTS_INVALID_ARGUMENT([
+        'A durable event type must be 1 to 200 characters without control characters',
+      ])
+    }
+    let subscribers = this.#subscribers.get(type)
+    if (!subscribers) {
+      subscribers = new Map()
+      this.#subscribers.set(type, subscribers)
+    }
+    if (subscribers.has(name)) throw new E_EVENTS_DUPLICATE_SUBSCRIBER([name, type])
+    const fn = this.#normalizeDurable(listener)
+    subscribers.set(name, fn)
+    if (typeof event !== 'string') this.#subscribedClasses.set(type, event)
+    return () => {
+      const current = this.#subscribers.get(type)
+      if (current?.get(name) !== fn) return
+      current.delete(name)
+      if (current.size === 0) {
+        this.#subscribers.delete(type)
+        this.#subscribedClasses.delete(type)
+      }
+    }
+  }
+
+  /** The names of an event's durable subscribers. */
+  subscribersOf(event: EventKey): string[] {
+    const type = typeof event === 'string' ? event : eventNameOf(event)
+    return [...(this.#subscribers.get(type)?.keys() ?? [])]
+  }
+
+  /**
+   * Wrap every durable subscriber call, e.g. to run it inside the event's
+   * tenant. Hooks nest in registration order: the first one is outermost.
+   */
+  aroundDelivery(hook: DeliveryHook): UnsubscribeFunction {
+    this.#deliveryHooks.push(hook)
+    return () => {
+      const index = this.#deliveryHooks.indexOf(hook)
+      if (index !== -1) this.#deliveryHooks.splice(index, 1)
+    }
+  }
+
+  /**
+   * Deliver an event to its durable subscribers and report what each did.
+   *
+   * Never throws for a subscriber's failure: it is in the report (and on
+   * `emitter:error`). The event is a `BaseEvent` instance or any object with a
+   * string `type`; its `eventId` is kept, or made.
+   */
+  async deliver(event: object, options: DeliveryOptions = {}): Promise<DeliveryReport> {
+    const envelope = envelopeOf(event, correlationStorage.getStore())
+    return this.#deliver(envelope, options, event)
+  }
+
+  /** Deliver an envelope already built — what the outbox and its relay hand back. */
+  async deliverEnvelope(
+    envelope: EventEnvelope,
+    options: DeliveryOptions = {},
+  ): Promise<DeliveryReport> {
+    return this.#deliver(envelope, options, undefined)
+  }
+
+  async #deliver(
+    envelope: EventEnvelope,
+    options: DeliveryOptions,
+    original: object | undefined,
+  ): Promise<DeliveryReport> {
+    const { type, eventId, data, correlationId } = envelope
+    this.#notifyTaps(type, data)
+
+    const cls = this.#subscribedClasses.get(type)
+    if (this.#isFaked(type, cls)) {
+      this.#buffer?.add(cls ?? type, original ?? data)
+      return {
+        type,
+        eventId,
+        succeeded: [],
+        failed: [],
+        skipped: [],
+        busy: [],
+        faked: true,
+        complete: true,
+      }
+    }
+
+    const subscribers = [...(this.#subscribers.get(type)?.entries() ?? [])]
+    const guard = options.guard
+    const leaseMs = options.leaseMs ?? 60_000
+    const succeeded: string[] = []
+    const failed: DeliveryFailure[] = []
+    const skipped: string[] = []
+    const busy: string[] = []
+
+    const runOne = async (name: string, fn: DurableFn): Promise<void> => {
+      if (guard) {
+        let claim: Awaited<ReturnType<DeliveryGuard['claim']>>
+        try {
+          claim = await guard.claim(name, eventId, leaseMs)
+        } catch (err) {
+          // An unreachable guard never lets the subscriber run blindly.
+          failed.push({ subscriber: name, error: err })
+          this.#emitError(type, err)
+          return
+        }
+        if (claim === 'done') {
+          skipped.push(name)
+          return
+        }
+        if (claim === 'busy') {
+          busy.push(name)
+          return
+        }
+      }
+      const info: DeliveryInfo = {
+        type,
+        eventId,
+        occurredAt: envelope.occurredAt,
+        subscriber: name,
+        ...(correlationId === undefined ? {} : { correlationId }),
+      }
+      try {
+        await correlationStorage.run(correlationId, () => this.#runHooked(info, data, fn))
+      } catch (err) {
+        failed.push({ subscriber: name, error: err })
+        this.#emitError(type, err)
+        if (guard) await guard.release(name, eventId).catch(() => {})
+        return
+      }
+      if (guard) {
+        try {
+          await guard.commit(name, eventId)
+        } catch (err) {
+          // It ran, but nothing remembers it did: it will run again. At least
+          // once, never silently zero times.
+          failed.push({ subscriber: name, error: err })
+          this.#emitError(type, err)
+          return
+        }
+      }
+      succeeded.push(name)
+    }
+
+    await Promise.all(subscribers.map(([name, fn]) => runOne(name, fn)))
+
+    if (options.publish !== false) {
+      correlationStorage.run(correlationId, () => this.#publishToBus(type, data))
+    }
+
+    return {
+      type,
+      eventId,
+      succeeded,
+      failed,
+      skipped,
+      busy,
+      faked: false,
+      complete: failed.length === 0 && busy.length === 0,
+    }
+  }
+
+  async #runHooked(info: DeliveryInfo, data: unknown, fn: DurableFn): Promise<unknown> {
+    const hooks = this.#deliveryHooks.slice()
+    const delivery = { ...info, data }
+    const call = (index: number): Promise<unknown> => {
+      const hook = hooks[index]
+      if (hook === undefined) return fn(data, info)
+      return hook(delivery, () => call(index + 1))
+    }
+    return call(0)
+  }
+
+  #isFaked(type: string, cls: EventConstructor | undefined): boolean {
+    if (this.#buffer === undefined) return false
+    if (this.#fakedEvents === undefined) return true
+    return this.#fakedEvents.has(type) || (cls !== undefined && this.#fakedEvents.has(cls))
+  }
+
+  #normalizeDurable(listener: DurableListener): DurableFn {
+    if (isListenerTuple(listener)) {
+      const [target, method = 'handle'] = listener
+      if (isConstructor(target)) {
+        return async (data, info) => this.#callListener(target, method, [data, info])
+      }
+      let imported: AnyListenerConstructor | undefined
+      return async (data, info) => {
+        imported ??= await importDefault(target)
+        return this.#callListener(imported, method, [data, info])
+      }
+    }
+    if (isConstructor(listener)) {
+      return async (data, info) => this.#callListener(listener, 'handle', [data, info])
+    }
+    return async (data, info) => listener(data, info)
   }
 
   // ─── Faking (AdonisJS `fake` / `restore`) ─────────────────
@@ -865,10 +1186,6 @@ export class BaseEvent {
 }
 
 /** Convert PascalCase class name to dot.separated event name. */
-function classToEventName(cls: EventConstructor): string {
-  return cls.name.replace(/([a-z])([A-Z])/g, '$1.$2').toLowerCase()
-}
-
 /** A class event: any function can be one, as any object has a constructor. */
 function isEventConstructor(value: unknown): value is EventConstructor {
   return typeof value === 'function'
@@ -882,7 +1199,7 @@ function isListenerClass(listener: Listener): listener is ListenerConstructor {
   )
 }
 
-function isListenerTuple(listener: Listener): listener is ListenerTuple {
+function isListenerTuple(listener: unknown): listener is ListenerTuple {
   return Array.isArray(listener)
 }
 

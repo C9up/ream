@@ -336,10 +336,16 @@ export const E_EVENTS_DUPLICATE_REQUEST_HANDLER = createError<[string]>(
   'E_EVENTS_DUPLICATE_REQUEST_HANDLER',
 )
 
+/** `emitter.subscribe()` was given a subscriber name already used on the same event. */
+export const E_EVENTS_DUPLICATE_SUBSCRIBER = createError<[string, string]>(
+  'A durable subscriber named "%s" is already registered on "%s"',
+  'E_EVENTS_DUPLICATE_SUBSCRIBER',
+)
+
 /** A request handler panicked, or refused the request with an error of its own. */
 export const E_EVENTS_HANDLER_FAILED = createError<[string]>('%s', 'E_EVENTS_HANDLER_FAILED')
 
-/** `onAny()` without a listener, or `waitForChain()` with no event names. */
+/** `onAny()` without a listener, `waitForChain()` with no event names, or a durable event or subscriber name that cannot be delivered. */
 export const E_EVENTS_INVALID_ARGUMENT = createError<[string]>('%s', 'E_EVENTS_INVALID_ARGUMENT')
 
 /** A listener class has no method of the name the listener was registered with. */
@@ -352,6 +358,12 @@ export const E_EVENTS_MISSING_LISTENER_METHOD = createError<[string, string]>(
 export const E_EVENTS_NO_REQUEST_HANDLER = createError<[string]>(
   'no request handler registered for "%s"',
   'E_EVENTS_NO_REQUEST_HANDLER',
+)
+
+/** `outbox.record()` was called without an open transaction of the outbox's store. */
+export const E_EVENTS_OUTBOX_NO_TRANSACTION = createError<[string]>(
+  '%s',
+  'E_EVENTS_OUTBOX_NO_TRANSACTION',
 )
 
 /** An awaited event, event chain or fake request reply did not arrive within its timeout. */
