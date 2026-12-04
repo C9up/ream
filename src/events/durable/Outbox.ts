@@ -147,7 +147,12 @@ export class Outbox<Tx = unknown> {
     }
     if (events.length === 0) return []
     const correlationId = this.#emitter.getCorrelationId()
-    const envelopes = events.map((event) => envelopeOf(event, correlationId))
+    const envelopes = events.map((event): EventEnvelope => {
+      const envelope = envelopeOf(event, correlationId)
+      // Named in the row, so an instance that lacks one of them cannot count
+      // the event as served by running only the subscribers it has.
+      return { ...envelope, subscribers: this.#emitter.subscribersOf(envelope.type) }
+    })
     await this.#store.enqueue(
       tx,
       envelopes.map((envelope) => ({ envelope, delayMs: this.#graceMs })),

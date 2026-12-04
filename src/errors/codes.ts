@@ -354,6 +354,16 @@ export const E_EVENTS_MISSING_LISTENER_METHOD = createError<[string, string]>(
   'E_EVENTS_MISSING_LISTENER_METHOD',
 )
 
+/**
+ * An outbox delivery ran in a process that has no durable subscriber of this
+ * name, although the process that recorded the event had one: the event stays
+ * for an instance that has it.
+ */
+export const E_EVENTS_MISSING_SUBSCRIBER = createError<[string, string]>(
+  'No durable subscriber named "%s" on "%s" in this process; the event is kept for an instance that has it',
+  'E_EVENTS_MISSING_SUBSCRIBER',
+)
+
 /** `emitter.request()` (or `FakeBus.request()`) named a request no handler answers. */
 export const E_EVENTS_NO_REQUEST_HANDLER = createError<[string]>(
   'no request handler registered for "%s"',

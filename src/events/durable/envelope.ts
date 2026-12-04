@@ -32,6 +32,14 @@ export interface EventEnvelope {
   readonly occurredAt: string
   /** The correlation id active where the event was recorded. */
   readonly correlationId?: string
+  /**
+   * The durable subscribers the recording process had for `type`, set by
+   * `outbox.record()`. A delivery leaves the event in the outbox until each of
+   * them has succeeded, even when it runs in a process that lacks some of
+   * them (an older build during a rolling deploy, a worker that registers
+   * fewer).
+   */
+  readonly subscribers?: readonly string[]
 }
 
 type MethodKeys<T> = {
@@ -117,6 +125,25 @@ export function envelopeOf(event: object, correlationId?: string): EventEnvelope
           : new Date().toISOString(),
     ...(correlationId === undefined ? {} : { correlationId }),
   }
+}
+
+/**
+ * The subscribers an envelope expects, when it names them: `undefined` for an
+ * envelope built by `deliver()` or stored before the field existed, and for a
+ * value that is not a list of subscriber names (a row edited by hand).
+ */
+export function expectedSubscribersOf(envelope: {
+  readonly subscribers?: unknown
+}): readonly string[] | undefined {
+  const names: unknown = envelope.subscribers
+  if (!Array.isArray(names)) return undefined
+  const listed: readonly unknown[] = names
+  const valid: string[] = []
+  for (const name of listed) {
+    if (typeof name !== 'string' || !isDeliveryKey(name)) return undefined
+    valid.push(name)
+  }
+  return valid
 }
 
 /**

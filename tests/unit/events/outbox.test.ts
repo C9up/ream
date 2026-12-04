@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MemoryDeliveryGuard } from '../../../src/events/durable/DeliveryGuard.js'
+import { expectedSubscribersOf } from '../../../src/events/durable/envelope.js'
 import {
   MemoryOutboxStore,
   MemoryOutboxTransaction,
@@ -275,6 +276,142 @@ describe('OutboxRelay', () => {
     expect(taken).toEqual([1, 1])
     expect(runs).toBe(2)
     expect(store.pending()).toEqual([])
+  })
+
+  describe('an instance that lacks a subscriber the event was recorded with', () => {
+    /** Two instances on one store and guard; `names` are the subscribers each registers. */
+    function pair(names: readonly (readonly string[])[]) {
+      let now = 1_000_000
+      const clock = () => now
+      const store = new MemoryOutboxStore({ now: clock })
+      const guard = new MemoryDeliveryGuard({ now: clock })
+      const runs: string[] = []
+      const down = new Set<string>()
+      const instances = names.map((subscribers, index) => {
+        const emitter = new Emitter(new FakeBus())
+        const errors: unknown[] = []
+        emitter.on('emitter:error', ({ error }) => {
+          errors.push(error)
+        })
+        for (const name of subscribers) {
+          emitter.subscribe('task.completed', name, () => {
+            runs.push(`${index}:${name}`)
+            if (down.has(name)) throw new Error(`${name} down`)
+          })
+        }
+        const outbox = new Outbox({
+          emitter,
+          store,
+          guard,
+          retry: { minDelayMs: 1_000, maxDelayMs: 4_000, maxAttempts: 3 },
+        })
+        return {
+          emitter,
+          errors,
+          outbox,
+          relay: new OutboxRelay(outbox, { batchSize: 10, now: clock }),
+        }
+      })
+      return {
+        store,
+        runs,
+        down,
+        instances,
+        advance(ms: number) {
+          now += ms
+        },
+      }
+    }
+
+    it('names the recording instance subscribers in the stored row', async () => {
+      const { store, down, instances } = pair([['audit', 'react']])
+      down.add('react')
+      const [a] = instances
+      if (a === undefined) throw new Error('no instance')
+      await store.transaction((tx) => a.outbox.record(tx, taskCompleted('e1')))
+      await a.outbox.drain()
+      expect(store.pending()[0]?.envelope.subscribers).toEqual(['audit', 'react'])
+    })
+
+    it('keeps the event until an instance that has the subscriber serves it', async () => {
+      const { store, runs, down, instances, advance } = pair([['react'], []])
+      const [a, b] = instances
+      if (a === undefined || b === undefined) throw new Error('no instances')
+      down.add('react')
+      await store.transaction((tx) => a.outbox.record(tx, taskCompleted('e1')))
+      await a.outbox.drain()
+      down.delete('react')
+
+      // B takes the retry first: it has no 'react', so the row stays.
+      advance(1_000)
+      expect(await b.relay.runOnce()).toBe(1)
+      const [row] = store.pending()
+      expect(row?.attempts).toBe(2)
+      expect(row?.lastError).toContain('react: No durable subscriber named "react"')
+      expect(b.errors).toEqual([expect.objectContaining({ code: 'E_EVENTS_MISSING_SUBSCRIBER' })])
+
+      // A, which has it, serves it on the next round and only then is it removed.
+      advance(2_000)
+      expect(await a.relay.runOnce()).toBe(1)
+      expect(store.pending()).toEqual([])
+      expect(runs).toEqual(['0:react', '0:react'])
+    })
+
+    it('counts a subscriber another instance already served as served', async () => {
+      const { store, runs, down, instances, advance } = pair([['audit', 'react'], ['react']])
+      const [a, b] = instances
+      if (a === undefined || b === undefined) throw new Error('no instances')
+      down.add('react')
+      await store.transaction((tx) => a.outbox.record(tx, taskCompleted('e1')))
+      await a.outbox.drain()
+      down.delete('react')
+
+      // B lacks 'audit', which A served on the fast path: the event is complete.
+      advance(1_000)
+      expect(await b.relay.runOnce()).toBe(1)
+      expect(store.pending()).toEqual([])
+      expect(runs).toEqual(['0:audit', '0:react', '1:react'])
+      expect(b.errors).toEqual([])
+    })
+
+    it('buries the event once no instance has served the subscriber after the last attempt', async () => {
+      const { store, down, instances, advance } = pair([['react'], []])
+      const [a, b] = instances
+      if (a === undefined || b === undefined) throw new Error('no instances')
+      down.add('react')
+      await store.transaction((tx) => a.outbox.record(tx, taskCompleted('e1')))
+      await a.outbox.drain()
+      advance(1_000)
+      await b.relay.runOnce()
+      advance(2_000)
+      await b.relay.runOnce()
+
+      expect(store.pending()).toEqual([])
+      const [letter] = await store.deadLetters(10)
+      expect(letter?.attempts).toBe(3)
+      expect(letter?.lastError).toContain('react: No durable subscriber named "react"')
+    })
+
+    it('falls back to the local subscribers for a row that does not name them', async () => {
+      const { runs, instances } = pair([['audit']])
+      const [a] = instances
+      if (a === undefined) throw new Error('no instance')
+      const report = await a.emitter.deliverEnvelope({
+        type: 'task.completed',
+        eventId: 'old',
+        data: {},
+        occurredAt: new Date(0).toISOString(),
+      })
+      expect(report.complete).toBe(true)
+      expect(runs).toEqual(['0:audit'])
+    })
+
+    it('ignores a subscriber list that is not one (a row edited by hand)', () => {
+      expect(expectedSubscribersOf({ subscribers: ['audit', 7] })).toBeUndefined()
+      expect(expectedSubscribersOf({ subscribers: 'audit' })).toBeUndefined()
+      expect(expectedSubscribersOf({ subscribers: ['a\u0000b'] })).toBeUndefined()
+      expect(expectedSubscribersOf({ subscribers: ['audit'] })).toEqual(['audit'])
+    })
   })
 
   it('prunes the guard once the prune interval has passed', async () => {

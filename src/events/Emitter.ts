@@ -23,6 +23,7 @@ import {
   E_EVENTS_DUPLICATE_SUBSCRIBER,
   E_EVENTS_INVALID_ARGUMENT,
   E_EVENTS_MISSING_LISTENER_METHOD,
+  E_EVENTS_MISSING_SUBSCRIBER,
 } from '../errors/codes.js'
 import { callNativeAsync, fromNativeError } from '../errors/native.js'
 import { safeJsonParse } from '../utils/safeJsonParse.js'
@@ -32,6 +33,7 @@ import {
   type EventEnvelope,
   envelopeOf,
   eventNameOf,
+  expectedSubscribersOf,
   isDeliveryKey,
 } from './durable/envelope.js'
 import { type BufferedEventName, EventsBuffer } from './EventsBuffer.js'
@@ -154,7 +156,12 @@ export interface DeliveryReport {
   readonly eventId: string
   /** Ran and succeeded during this delivery. */
   readonly succeeded: readonly string[]
-  /** Ran and threw, or could not be claimed or committed. */
+  /**
+   * Ran and threw, or could not be claimed or committed; or is named by the
+   * envelope (`subscribers`) and not registered in this process
+   * (`E_EVENTS_MISSING_SUBSCRIBER`), unless the guard says it already
+   * succeeded or another delivery holds it.
+   */
   readonly failed: readonly DeliveryFailure[]
   /** Already succeeded during an earlier delivery: not run again. */
   readonly skipped: readonly string[]
@@ -755,7 +762,13 @@ export class Emitter {
       }
     }
 
-    const subscribers = [...(this.#subscribers.get(type)?.entries() ?? [])]
+    const registered = this.#subscribers.get(type)
+    const subscribers = [...(registered?.entries() ?? [])]
+    // Named by the recording process and unknown here: this process cannot
+    // serve them, so it must not count the event as served.
+    const missing = (expectedSubscribersOf(envelope) ?? []).filter(
+      (name) => registered?.has(name) !== true,
+    )
     const guard = options.guard
     const leaseMs = options.leaseMs ?? 60_000
     const succeeded: string[] = []
@@ -812,7 +825,35 @@ export class Emitter {
       succeeded.push(name)
     }
 
-    await Promise.all(subscribers.map(([name, fn]) => runOne(name, fn)))
+    const accountFor = async (name: string): Promise<void> => {
+      if (guard) {
+        let claim: Awaited<ReturnType<DeliveryGuard['claim']>>
+        try {
+          claim = await guard.claim(name, eventId, leaseMs)
+        } catch (err) {
+          failed.push({ subscriber: name, error: err })
+          this.#emitError(type, err)
+          return
+        }
+        if (claim === 'done') {
+          skipped.push(name)
+          return
+        }
+        if (claim === 'busy') {
+          busy.push(name)
+          return
+        }
+        await guard.release(name, eventId).catch(() => {})
+      }
+      const err = new E_EVENTS_MISSING_SUBSCRIBER([name, type])
+      failed.push({ subscriber: name, error: err })
+      this.#emitError(type, err)
+    }
+
+    await Promise.all([
+      ...subscribers.map(([name, fn]) => runOne(name, fn)),
+      ...missing.map((name) => accountFor(name)),
+    ])
 
     if (options.publish !== false) {
       correlationStorage.run(correlationId, () => this.#publishToBus(type, data))
