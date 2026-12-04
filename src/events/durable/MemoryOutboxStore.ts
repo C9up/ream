@@ -12,14 +12,38 @@ export class MemoryOutboxTransaction {
   #state: 'open' | 'committed' | 'rolledBack' = 'open'
   readonly staged: { envelope: EventEnvelope; delayMs: number }[] = []
   readonly afterCommit: (() => void)[] = []
+  readonly #onSettle: ((committed: boolean) => void)[] = []
+  readonly #settled: Promise<void>
+  #resolveSettled: () => void = () => {}
+
+  constructor() {
+    this.#settled = new Promise((resolve) => {
+      this.#resolveSettled = resolve
+    })
+  }
 
   get open(): boolean {
     return this.#state === 'open'
   }
 
+  /** @internal Resolves once the transaction has committed or rolled back. */
+  get settled(): Promise<void> {
+    return this.#settled
+  }
+
+  /**
+   * @internal Run `callback` as the transaction settles, before its
+   * after-commit callbacks: what it writes is part of the commit.
+   */
+  onSettle(callback: (committed: boolean) => void): void {
+    this.#onSettle.push(callback)
+  }
+
   /** @internal */
   settle(state: 'committed' | 'rolledBack'): void {
     this.#state = state
+    for (const callback of this.#onSettle) callback(state === 'committed')
+    this.#resolveSettled()
   }
 }
 

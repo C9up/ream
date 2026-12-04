@@ -20,6 +20,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   E_APP_MISSING_DEFAULT_EXPORT,
+  E_EVENTS_ALREADY_DELIVERED,
+  E_EVENTS_DELIVERY_NO_TRANSACTION,
+  E_EVENTS_DELIVERY_NOT_MARKED,
   E_EVENTS_DUPLICATE_SUBSCRIBER,
   E_EVENTS_INVALID_ARGUMENT,
   E_EVENTS_MISSING_LISTENER_METHOD,
@@ -27,7 +30,7 @@ import {
 } from '../errors/codes.js'
 import { callNativeAsync, fromNativeError } from '../errors/native.js'
 import { safeJsonParse } from '../utils/safeJsonParse.js'
-import type { DeliveryGuard } from './durable/DeliveryGuard.js'
+import { type DeliveryGuard, isTransactionalGuard } from './durable/DeliveryGuard.js'
 import {
   type EventData,
   type EventEnvelope,
@@ -128,6 +131,27 @@ export interface DeliveryInfo {
   readonly correlationId?: string
   /** The subscriber's own name. */
   readonly subscriber: string
+  /**
+   * Write the guard's done mark inside `tx`, the open transaction the
+   * subscriber writes its changes in: the mark commits or rolls back with
+   * them, so a crash after the commit never runs the subscriber again, and
+   * one before it leaves the event to retry.
+   *
+   *   await db.transaction(async (trx) => {
+   *     await score.useTransaction(trx).save()
+   *     await delivery.markDone(trx)
+   *   })
+   *
+   * Once called, the delivery is done only if that transaction commits: ream
+   * never writes the mark outside it. Throws `E_EVENTS_ALREADY_DELIVERED` when
+   * another delivery (one whose lease ran out, or that took this one's over)
+   * already committed the mark: let it roll the transaction back. Throws
+   * `E_EVENTS_DELIVERY_NO_TRANSACTION` for anything but an open transaction of
+   * the guard's database, or a guard that cannot write in one. Without a
+   * guard nothing is remembered, and it does nothing. Once per delivery,
+   * before the subscriber returns.
+   */
+  markDone(tx: unknown): Promise<void>
 }
 
 /**
@@ -796,22 +820,85 @@ export class Emitter {
           return
         }
       }
+      // What markDone() did: `called` once it was entered, `doneElsewhere`
+      // when another delivery's mark was already committed.
+      const mark = { called: false, doneElsewhere: false, returned: false }
+      const markDone = async (tx: unknown): Promise<void> => {
+        if (mark.returned) {
+          throw new E_EVENTS_INVALID_ARGUMENT([
+            `delivery.markDone() of '${name}' was called after the subscriber returned`,
+          ])
+        }
+        if (mark.called) {
+          throw new E_EVENTS_INVALID_ARGUMENT([`delivery.markDone() of '${name}' was called twice`])
+        }
+        mark.called = true
+        if (!guard) return
+        if (!isTransactionalGuard(guard)) {
+          throw new E_EVENTS_DELIVERY_NO_TRANSACTION([
+            'delivery.markDone(): the delivery guard cannot write its mark in a transaction',
+          ])
+        }
+        if (tx === null || tx === undefined || !guard.isTransaction(tx)) {
+          throw new E_EVENTS_DELIVERY_NO_TRANSACTION([
+            "delivery.markDone() needs an open transaction of the delivery guard's database",
+          ])
+        }
+        if ((await guard.commitIn(tx, name, eventId)) === 'done') {
+          mark.doneElsewhere = true
+          throw new E_EVENTS_ALREADY_DELIVERED([name, eventId])
+        }
+      }
       const info: DeliveryInfo = {
         type,
         eventId,
         occurredAt: envelope.occurredAt,
         subscriber: name,
         ...(correlationId === undefined ? {} : { correlationId }),
+        markDone,
       }
+      const fail = async (err: unknown): Promise<void> => {
+        failed.push({ subscriber: name, error: err })
+        this.#emitError(type, err)
+        // A no-op on a key whose mark committed: the release drops a lease only.
+        if (guard) await guard.release(name, eventId).catch(() => {})
+      }
+      let threw = false
+      let error: unknown
       try {
         await correlationStorage.run(correlationId, () => this.#runHooked(info, data, fn))
       } catch (err) {
-        failed.push({ subscriber: name, error: err })
-        this.#emitError(type, err)
-        if (guard) await guard.release(name, eventId).catch(() => {})
+        threw = true
+        error = err
+      }
+      mark.returned = true
+      if (mark.doneElsewhere) {
+        // Served by the other delivery; this one's transaction was told to
+        // roll back.
+        skipped.push(name)
         return
       }
-      if (guard) {
+      if (threw) {
+        await fail(error)
+        return
+      }
+      if (guard && mark.called) {
+        // The mark exists in the subscriber's transaction or nowhere: ream
+        // never writes it on its own once markDone() was called. Done only if
+        // that transaction committed; otherwise the subscriber's writes did
+        // not either.
+        let done: boolean
+        try {
+          done = isTransactionalGuard(guard) && (await guard.isDone(name, eventId))
+        } catch (err) {
+          await fail(err)
+          return
+        }
+        if (!done) {
+          await fail(new E_EVENTS_DELIVERY_NOT_MARKED([name, eventId]))
+          return
+        }
+      } else if (guard) {
         try {
           await guard.commit(name, eventId)
         } catch (err) {

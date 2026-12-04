@@ -14,7 +14,9 @@ export { defineConfig } from './config.js'
 export {
   type ClaimResult,
   type DeliveryGuard,
+  type MarkResult,
   MemoryDeliveryGuard,
+  type TransactionalDeliveryGuard,
 } from './durable/DeliveryGuard.js'
 export type { DomainEvent, EventData, EventEnvelope } from './durable/envelope.js'
 export { MemoryOutboxStore, MemoryOutboxTransaction } from './durable/MemoryOutboxStore.js'

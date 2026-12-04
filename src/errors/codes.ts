@@ -321,6 +321,16 @@ export const E_ENV_PATH_NO_FILE = createError<[string, string]>(
   'E_ENV_PATH_NO_FILE',
 )
 
+/**
+ * `delivery.markDone(tx)` found the delivery already marked done by another
+ * one (whose lease this delivery took over, or the reverse): the subscriber's
+ * transaction must roll back, or its writes would be applied twice.
+ */
+export const E_EVENTS_ALREADY_DELIVERED = createError<[string, string]>(
+  'The durable subscriber "%s" was already served for event "%s" by another delivery; roll back this transaction',
+  'E_EVENTS_ALREADY_DELIVERED',
+)
+
 /** An event assertion failed (`assertEmitted()`, `assertNotEmitted()`, on the helpers or the `FakeBus`). */
 export const E_EVENTS_ASSERTION_FAILED = createError<[string]>('%s', 'E_EVENTS_ASSERTION_FAILED')
 
@@ -328,6 +338,25 @@ export const E_EVENTS_ASSERTION_FAILED = createError<[string]>('%s', 'E_EVENTS_A
 export const E_EVENTS_BUS_FAILED = createError<[string]>(
   'The native event bus failed: %s',
   'E_EVENTS_BUS_FAILED',
+)
+
+/**
+ * A durable subscriber returned after `delivery.markDone(tx)`, but the
+ * transaction holding the mark did not commit (rolled back, or still open):
+ * its writes are not durable either, so the delivery counts as failed.
+ */
+export const E_EVENTS_DELIVERY_NOT_MARKED = createError<[string, string]>(
+  'The durable subscriber "%s" returned, but the transaction it marked event "%s" done in did not commit',
+  'E_EVENTS_DELIVERY_NOT_MARKED',
+)
+
+/**
+ * `delivery.markDone()` was not given an open transaction of the delivery
+ * guard's database, or the guard cannot write its mark in a transaction.
+ */
+export const E_EVENTS_DELIVERY_NO_TRANSACTION = createError<[string]>(
+  '%s',
+  'E_EVENTS_DELIVERY_NO_TRANSACTION',
 )
 
 /** `FakeBus.onRequest()` was given a second handler for the same name. */
