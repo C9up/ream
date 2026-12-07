@@ -10,6 +10,7 @@ import { createError, Exception } from '@c9up/flare'
 import { currentNodeEnv } from '../env/nodeEnv.js'
 import { Macroable } from '../utils/Macroable.js'
 import type { HttpContext } from './HttpContext.js'
+import { translate } from './translate.js'
 
 /**
  * The exception classes are flare's, the ones every package of the ecosystem
@@ -180,26 +181,6 @@ export class E_WARDEN_MFA_REQUIRED extends Exception {
 
 /** The methods of a form submission, which a denial redirects back from. */
 const FORM_SUBMISSION_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE']
-
-/**
- * `identifier` translated through the request's i18n service
- * (`ctx.i18n.t(identifier, data, { defaultValue })`, the shape of the
- * ecosystem's i18n package), `fallback` without one. Read structurally: ream
- * does not depend on the i18n package.
- */
-function translate(
-  ctx: HttpContext,
-  identifier: string,
-  data: Record<string, unknown>,
-  fallback: string,
-): string {
-  const i18n: unknown = Reflect.get(ctx, 'i18n')
-  if (typeof i18n !== 'object' || i18n === null) return fallback
-  const t: unknown = Reflect.get(i18n, 't')
-  if (typeof t !== 'function') return fallback
-  const translated: unknown = Reflect.apply(t, i18n, [identifier, data, { defaultValue: fallback }])
-  return typeof translated === 'string' ? translated : fallback
-}
 
 /**
  * A route validator rejected the request body. The same shape as

@@ -208,13 +208,74 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * An object literal or a null-prototype record: what an object flash merges
+ * into key by key. Anything else (a Date, a class instance) is a value that
+ * replaces, as with lodash `merge`.
+ */
+function isMergeableRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === null || prototype === Object.prototype
+}
+
+/**
+ * Merge `incoming` into `existing` the way AdonisJS merges an object flash
+ * (lodash `merge`): records merge key by key, arrays index by index, any other
+ * value replaces, and an `undefined` never overwrites a value already there.
+ *
+ * Neither side is mutated: each merged level is a fresh null-prototype record
+ * or a copied array. A key named `__proto__` or `constructor` is therefore an
+ * ordinary field, read and written as an own property, and no prototype is
+ * ever walked into or changed.
+ */
+function mergeFlashValue(existing: unknown, incoming: unknown): unknown {
+  if (Array.isArray(incoming)) {
+    const merged: unknown[] = Array.isArray(existing) ? [...existing] : []
+    incoming.forEach((value, index) => {
+      if (value === undefined && index in merged) return
+      merged[index] = mergeFlashValue(merged[index], value)
+    })
+    return merged
+  }
+  if (!isMergeableRecord(incoming)) return incoming
+  const merged: Record<string, unknown> = Object.create(null)
+  if (isMergeableRecord(existing)) Object.assign(merged, existing)
+  mergeFlashRecord(merged, incoming)
+  return merged
+}
+
+/** Merge every own key of `incoming` into `target` (see {@link mergeFlashValue}). */
+function mergeFlashRecord(
+  target: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+): void {
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === undefined && Object.hasOwn(target, key)) continue
+    target[key] = mergeFlashValue(Object.hasOwn(target, key) ? target[key] : undefined, value)
+  }
+}
+
+/** The `errorsBag` summary of a validation failure (AdonisJS's wording). */
+const VALIDATION_SUMMARY = 'The form could not be saved. Please check the errors below.'
+
+/** Translates `identifier`, or gives `fallback` when there is no translation. */
+export type SessionTranslator = (
+  identifier: string,
+  data: Record<string, unknown>,
+  fallback: string,
+) => string
+
 export class Session {
   #data: Record<string, unknown> = {}
-  #flashData: Record<string, unknown> = {}
+  // Null prototype: flashed keys are data, never Object.prototype members.
+  #flashData: Record<string, unknown> = Object.create(null)
   #previousFlash: Record<string, unknown> = {}
   #dirty = false
   /** Reads the request's original input; absent outside a request. */
   #readInput?: () => Record<string, unknown>
+  /** Translates the validation summary; absent outside a request. */
+  #translate?: SessionTranslator
   #sessionId: string
   /**
    * The session id active when the request arrived, captured at construction.
@@ -392,6 +453,14 @@ export class Session {
     this.#readInput = read
   }
 
+  /**
+   * @internal Give the session the request's translator, for the summary
+   * `flashValidationErrors` puts in `errorsBag` (AdonisJS reads `ctx.i18n`).
+   */
+  setTranslator(translate: SessionTranslator): void {
+    this.#translate = translate
+  }
+
   /** The request's original input, or nothing when there is no request. */
   #input(): Record<string, unknown> {
     return this.#readInput?.() ?? {}
@@ -401,10 +470,13 @@ export class Session {
    * Set flash data, available only on the next request.
    *
    * Takes a key and a value, or an object of both (AdonisJS accepts either).
+   * A key replaces what was flashed under it; an object is merged deeply into
+   * what this request already flashed, as AdonisJS does, so two
+   * `flashErrors` calls add up instead of the second replacing the first.
    */
   flash(key: string | Record<string, unknown>, value?: unknown): void {
     if (typeof key === 'string') this.#flashData[key] = value
-    else Object.assign(this.#flashData, key)
+    else mergeFlashRecord(this.#flashData, key)
     this.#dirty = true
   }
 
@@ -421,7 +493,8 @@ export class Session {
   /** Flash only these input keys (AdonisJS `flashOnly`). */
   flashOnly(keys: string[]): void {
     const input = this.#input()
-    const picked: Record<string, unknown> = {}
+    // Null prototype, like the error bags: the keys are the request's.
+    const picked: Record<string, unknown> = Object.create(null)
     for (const key of keys) {
       if (Object.hasOwn(input, key)) picked[key] = input[key]
     }
@@ -435,7 +508,9 @@ export class Session {
    */
   flashExcept(keys: string[]): void {
     const omit = new Set(keys)
-    const kept: Record<string, unknown> = {}
+    // Null prototype, like the error bags: the keys are the request's, and on
+    // a plain object an input named `__proto__` would replace the prototype.
+    const kept: Record<string, unknown> = Object.create(null)
     for (const [key, value] of Object.entries(this.#input())) {
       if (!omit.has(key)) kept[key] = value
     }
@@ -444,7 +519,8 @@ export class Session {
 
   /**
    * Flash an error collection under `errorsBag` (AdonisJS `flashErrors`) —
-   * where the `@error` / `@errors` template tags read from.
+   * where the `@error` / `@errors` template tags read from. Merged into what
+   * was already flashed there, so several calls add up.
    */
   flashErrors(errors: Record<string, string | string[]>): void {
     this.flash({ errorsBag: errors })
@@ -475,9 +551,11 @@ export class Session {
   /**
    * Flash a validation failure the way a form expects it (AdonisJS
    * `flashValidationErrors`): the per-field messages under `inputErrorsBag`,
-   * a summary under `errorsBag`, and — unless told otherwise — the input, so
-   * the redisplayed form keeps what the user typed. Never the password fields
-   * nor the CSRF token: those stay out of the session store.
+   * a one-line summary under `errorsBag` (translated through `errors.<code>`
+   * with `{ count }` when the request has a translator), and (unless told
+   * otherwise) the input, so the redisplayed form keeps what the user typed.
+   * Never the password fields nor the CSRF token: those stay out of the
+   * session store.
    */
   flashValidationErrors(
     error: { code?: string; messages?: Array<{ field?: string; message?: string }> },
@@ -493,9 +571,11 @@ export class Session {
       bag[message.field] = existing
     }
     this.flash('inputErrorsBag', bag)
-    this.flashErrors({
-      [error.code ?? 'E_VALIDATION_ERROR']: Object.values(bag).flat(),
-    })
+    const code = error.code ?? 'E_VALIDATION_ERROR'
+    const count = error.messages?.length ?? 0
+    const summary =
+      this.#translate?.(`errors.${code}`, { count }, VALIDATION_SUMMARY) ?? VALIDATION_SUMMARY
+    this.flashErrors({ [code]: summary })
     if (withInput) this.flashExcept(UNFLASHED_INPUT_KEYS)
   }
 
@@ -504,7 +584,8 @@ export class Session {
    * `reflash`) — what a redirect chain needs so a message survives the hop.
    */
   reflash(): void {
-    this.flash(this.#previousFlash)
+    // Key by key: the previous flash replaces, it is not merged deeply.
+    for (const [key, value] of Object.entries(this.#previousFlash)) this.flash(key, value)
   }
 
   /** Keep only these keys of the previous flash data (AdonisJS `reflashOnly`). */

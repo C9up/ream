@@ -17,6 +17,7 @@ import {
 import { durationToSeconds } from '../helpers/duration.js'
 import type { HttpContext } from '../http/HttpContext.js'
 import type { CookieOptions } from '../http/Response.js'
+import { translate } from '../http/translate.js'
 import type { SessionConfigInput } from './config.js'
 import { CookieDriver } from './drivers/CookieDriver.js'
 import { DatabaseDriver, type SessionDbConnection } from './drivers/DatabaseDriver.js'
@@ -163,6 +164,9 @@ export default class SessionMiddleware {
       ctx.store.set('session', session)
       ctx.session = session
       session.setInputReader(() => ctx.request.original())
+      session.setTranslator((identifier, data, fallback) =>
+        translate(ctx, identifier, data, fallback),
+      )
       // Same as the server-side branch below: without it `{{ flashMessages }}`
       // and the `@error` / `@errors` / `@inputError` tags saw nothing at all
       // under the cookie driver, so a form silently lost its messages.
@@ -222,6 +226,9 @@ export default class SessionMiddleware {
     // `flashAll()` takes no argument (AdonisJS): it reads the request's own
     // input, which is what repopulates a form after a redirect-back.
     session.setInputReader(() => ctx.request.original())
+    session.setTranslator((identifier, data, fallback) =>
+      translate(ctx, identifier, data, fallback),
+    )
     shareSessionWithView(ctx, session)
 
     await next()
