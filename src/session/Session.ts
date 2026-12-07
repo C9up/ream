@@ -451,6 +451,28 @@ export class Session {
   }
 
   /**
+   * Flash error messages for form fields into `inputErrorsBag` (AdonisJS
+   * `flashInputErrors`) -- the bag `flashValidationErrors` fills, so the
+   * `@inputError` tag and Photon read them like validation errors. Messages
+   * are appended to the ones already flashed for a field in this request.
+   *
+   *   session.flashInputErrors({ email: 'This email is already registered' })
+   */
+  flashInputErrors(messages: Record<string, string | string[]>): void {
+    // Null prototype, so a field named like an Object.prototype member
+    // (`constructor`, `__proto__`) is an own entry, never an inherited value.
+    const bag: Record<string, unknown> = Object.create(null)
+    const existing = this.#flashData.inputErrorsBag
+    if (isPlainRecord(existing)) Object.assign(bag, existing)
+    for (const [field, fieldMessages] of Object.entries(messages)) {
+      const previous = bag[field]
+      const list = Array.isArray(previous) ? previous : previous === undefined ? [] : [previous]
+      bag[field] = list.concat(fieldMessages)
+    }
+    this.flash('inputErrorsBag', bag)
+  }
+
+  /**
    * Flash a validation failure the way a form expects it (AdonisJS
    * `flashValidationErrors`): the per-field messages under `inputErrorsBag`,
    * a summary under `errorsBag`, and — unless told otherwise — the input, so
@@ -461,7 +483,9 @@ export class Session {
     error: { code?: string; messages?: Array<{ field?: string; message?: string }> },
     withInput = true,
   ): void {
-    const bag: Record<string, string[]> = {}
+    // Null prototype, as in flashInputErrors: a field named `constructor` or
+    // `__proto__` would otherwise read an inherited value and throw on push.
+    const bag: Record<string, string[]> = Object.create(null)
     for (const message of error.messages ?? []) {
       if (message.field === undefined || message.message === undefined) continue
       const existing = bag[message.field] ?? []
