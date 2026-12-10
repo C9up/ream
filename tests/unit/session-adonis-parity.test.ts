@@ -70,6 +70,25 @@ describe('ream > session reflash', () => {
     s.reflashOnly(['noise'])
     expect(s.toJSON().__flash).toEqual({ noise: 1 })
   })
+
+  it('keeps an app message named reflashed as it was flashed', () => {
+    const text = new Session('sid')
+    text.flash('reflashed', 'message')
+    expect(text.toJSON().__flash).toEqual({ reflashed: 'message' })
+
+    const record = new Session('sid')
+    record.flash({ reflashed: { notice: 'message' } })
+    expect(record.toJSON().__flash).toEqual({ reflashed: { notice: 'message' } })
+
+    for (const reflashFirst of [true, false]) {
+      const s = withPrevious({ notice: 'old', reflashed: 'old' })
+      if (reflashFirst) s.reflash()
+      s.flash('reflashed', 'new')
+      if (!reflashFirst) s.reflash()
+      expect(s.toJSON().__flash).toEqual({ notice: 'old', reflashed: 'new' })
+      expect(s.responseFlashMessages.all()).toEqual({ notice: 'old', reflashed: 'new' })
+    }
+  })
 })
 
 describe('ream > session flash values', () => {

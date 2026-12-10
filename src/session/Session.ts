@@ -98,14 +98,6 @@ const FLASH_KEY = '__flash'
 const FLASH_INPUT_KEY = 'input'
 
 /**
- * Where `reflash*` keep the previous request's messages (AdonisJS's
- * `reflashed` entry). The flash bag written to the store spreads them first
- * and this request's own messages over them, so a fresh flash wins whatever
- * the order of the calls.
- */
-const REFLASHED_KEY = 'reflashed'
-
-/**
  * The property an object sets to `false` to stay out of the flash store
  * (AdonisJS `STORE_IN_FLASH`, a registry symbol, so any package can set it).
  */
@@ -290,6 +282,12 @@ export class Session {
   #data: Record<string, unknown> = {}
   // Null prototype: flashed keys are data, never Object.prototype members.
   #flashData: Record<string, unknown> = Object.create(null)
+  /**
+   * The previous request's messages `reflash*` keep (AdonisJS's `reflashed`
+   * entry). Held apart from {@link #flashData} rather than under a
+   * `reflashed` key in it, so an app message named `reflashed` stays its own.
+   */
+  #reflashed: Record<string, unknown> = Object.create(null)
   #previousFlash: Record<string, unknown> = {}
   #dirty = false
   /** Reads the request's original input; absent outside a request. */
@@ -636,29 +634,31 @@ export class Session {
     this.#reflash((key) => !omit.has(key))
   }
 
-  /** Put the previous flash keys `keep` accepts under {@link REFLASHED_KEY}. */
+  /** Keep the previous flash keys `keep` accepts in {@link #reflashed}. */
   #reflash(keep: (key: string) => boolean): void {
     // Null prototype: a stored key named `__proto__` stays an ordinary field.
     const kept: Record<string, unknown> = Object.create(null)
     for (const [key, value] of Object.entries(this.#previousFlash)) {
       if (keep(key)) kept[key] = value
     }
-    this.#flashData[REFLASHED_KEY] = kept
+    this.#reflashed = kept
     this.#dirty = true
   }
 
   /**
    * The flash bag {@link commit} writes (AdonisJS `commit`): the reflashed
    * messages first, this request's own over them.
+   *
+   * Upstream keeps the reflashed messages under a `reflashed` key of the
+   * flash store and spreads that key at commit, so an app message named
+   * `reflashed` is lost (a string is spread into its characters, an object
+   * into its fields). Holding them in their own field is the named deviation
+   * that keeps such a message as it was flashed.
    */
   #outgoingFlash(): Record<string, unknown> {
+    // Null prototype: a key named `__proto__` stays an ordinary field.
     const flash: Record<string, unknown> = Object.create(null)
-    const reflashed = this.#flashData[REFLASHED_KEY]
-    if (isPlainRecord(reflashed)) Object.assign(flash, reflashed)
-    for (const [key, value] of Object.entries(this.#flashData)) {
-      if (key !== REFLASHED_KEY) flash[key] = value
-    }
-    return flash
+    return Object.assign(flash, this.#reflashed, this.#flashData)
   }
 
   // ─── Intended URL ─────────────────────────────────────────
@@ -781,9 +781,13 @@ export class Session {
    * A copy: flashing goes through `flash()`, which is where the value checks
    * live. `flashMessages` is the other half — what the PREVIOUS request left
    * for this one.
+   *
+   * The bag as {@link commit} writes it, reflashed messages included: upstream
+   * shows its raw store, where they sit under a `reflashed` key that ream does
+   * not have (see {@link #outgoingFlash}).
    */
   get responseFlashMessages(): ReadOnlyValuesStore {
-    return new ReadOnlyValuesStore(this.#flashData)
+    return new ReadOnlyValuesStore(this.#outgoingFlash())
   }
 
   /**
