@@ -470,9 +470,32 @@ export class ExceptionHandler extends Macroable {
       .json({ errors: messages.map(toJsonApiValidationError) })
   }
 
-  /** Render per-field validation failures as HTML. */
+  /**
+   * Render per-field validation failures as HTML.
+   *
+   * With a session (AdonisJS's session middleware overrides this renderer the
+   * same way): the errors are flashed, with the input unless the request comes
+   * from Inertia, and the response redirects back with the query string, so a
+   * form shows its errors and keeps what was typed. `back()` only follows a
+   * same-origin Referer. Without a session, the messages as an HTML list.
+   */
   async renderValidationErrorAsHTML(error: HttpError, ctx: HttpContext): Promise<void> {
     const messages = Array.isArray(error.messages) ? error.messages : []
+    const session = ctx.session
+    if (session) {
+      session.flashValidationErrors(
+        {
+          code: error.code,
+          messages: messages.map((message) => {
+            const { field, text } = readValidationMessage(message)
+            return { field, message: text }
+          }),
+        },
+        !ctx.request.header('x-inertia'),
+      )
+      ctx.response.redirect('back', true)
+      return
+    }
     ctx.response
       .status(error.status)
       .type('text/html; charset=utf-8')
