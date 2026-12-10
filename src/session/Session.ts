@@ -268,6 +268,92 @@ function mergeFlashRecord(
   }
 }
 
+/** A record or an array: what a flash key path walks through. */
+type FlashContainer = Record<string, unknown> | unknown[]
+
+/**
+ * The path a flash key addresses inside `container` (lodash `castPath`, which
+ * AdonisJS's flash store goes through): `form.notice` is `notice` inside
+ * `form`, unless `container` already holds `form.notice` as a key of its own.
+ */
+function flashPath(container: FlashContainer, key: string): string[] {
+  return Object.hasOwn(container, key) ? [key] : key.split('.')
+}
+
+/**
+ * A one-level copy of `value` to write a path into: an array stays an array,
+ * an object literal or a null-prototype record becomes a null-prototype
+ * record, and anything else is not walked into.
+ */
+function copyContainer(value: unknown): FlashContainer | undefined {
+  if (Array.isArray(value)) return [...value]
+  if (!isMergeableRecord(value)) return undefined
+  const copy: Record<string, unknown> = Object.create(null)
+  return Object.assign(copy, value)
+}
+
+/** Set `key` as an own data property: a `__proto__` key is a field, never the prototype. */
+function defineField(container: FlashContainer, key: string, value: unknown): void {
+  Object.defineProperty(container, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
+/**
+ * Write `value` at `path` inside `target` (lodash `set`).
+ *
+ * Each level on the way is a fresh copy (see {@link copyContainer}), or a new
+ * null-prototype record where there was none, so a value flashed earlier is
+ * never mutated, and a `__proto__`, `constructor` or `prototype` segment is
+ * read and written as an own field: no prototype is walked into or changed.
+ */
+function setFlashPath(target: FlashContainer, path: readonly string[], value: unknown): void {
+  const [key, ...rest] = path
+  if (key === undefined) return
+  if (rest.length === 0) {
+    defineField(target, key, value)
+    return
+  }
+  const fresh: Record<string, unknown> = Object.create(null)
+  const level = copyContainer(Object.hasOwn(target, key) ? Reflect.get(target, key) : undefined)
+  setFlashPath(level ?? fresh, rest, value)
+  defineField(target, key, level ?? fresh)
+}
+
+/**
+ * Copy the value at `path` in `source` to the same path in `target` when each
+ * segment is an own property (lodash `pick` with a key path).
+ */
+function pickFlashPath(source: FlashContainer, target: FlashContainer, path: string[]): void {
+  let current: unknown = source
+  for (const key of path) {
+    if (typeof current !== 'object' || current === null || !Object.hasOwn(current, key)) return
+    current = Reflect.get(current, key)
+  }
+  setFlashPath(target, path, current)
+}
+
+/**
+ * Remove the value at `path` from `target` (lodash `omit` with a key path).
+ * The levels on the way are copied first, so the record they came from keeps
+ * its value.
+ */
+function omitFlashPath(target: FlashContainer, path: readonly string[]): void {
+  const [key, ...rest] = path
+  if (key === undefined || !Object.hasOwn(target, key)) return
+  if (rest.length === 0) {
+    Reflect.deleteProperty(target, key)
+    return
+  }
+  const level = copyContainer(Reflect.get(target, key))
+  if (level === undefined) return
+  omitFlashPath(level, rest)
+  defineField(target, key, level)
+}
+
 /** The `errorsBag` summary of a validation failure (AdonisJS's wording). */
 const VALIDATION_SUMMARY = 'The form could not be saved. Please check the errors below.'
 
@@ -488,7 +574,10 @@ export class Session {
    * Set flash data, available only on the next request.
    *
    * Takes a key and a value, or an object of both (AdonisJS accepts either).
-   * A key replaces what was flashed under it; an object is merged deeply into
+   * A key is a path, as upstream's lodash `set`: `flash('form.notice', 'x')`
+   * stores `notice` inside `form`, which `flashMessages.get('form.notice')`
+   * and `get('form')` both read on the next request. A key replaces what was
+   * flashed at its path; an object is merged deeply into
    * what this request already flashed, as AdonisJS does, so two
    * `flashErrors` calls add up instead of the second replacing the first.
    *
@@ -499,7 +588,7 @@ export class Session {
   flash(key: string | Record<string, unknown>, value?: unknown): void {
     if (typeof key === 'string') {
       if (!value || !shouldFlashValue(value)) return
-      this.#flashData[key] = value
+      setFlashPath(this.#flashData, flashPath(this.#flashData, key), value)
     } else {
       // Null prototype: the keys are the caller's, `__proto__` included.
       const flashable: Record<string, unknown> = Object.create(null)
@@ -619,28 +708,38 @@ export class Session {
    * `reflash*` call replaces what an earlier one kept, as upstream.
    */
   reflash(): void {
-    this.#reflash(() => true)
+    this.reflashExcept([])
   }
 
-  /** Keep only these keys of the previous flash data (AdonisJS `reflashOnly`). */
+  /**
+   * Keep only these keys of the previous flash data (AdonisJS `reflashOnly`).
+   * A key is a path, as with lodash `pick`: `errorsBag.email` keeps that one
+   * message inside `errorsBag`.
+   */
   reflashOnly(keys: string[]): void {
-    const keep = new Set(keys)
-    this.#reflash((key) => keep.has(key))
-  }
-
-  /** Keep the previous flash data except these keys (AdonisJS `reflashExcept`). */
-  reflashExcept(keys: string[]): void {
-    const omit = new Set(keys)
-    this.#reflash((key) => !omit.has(key))
-  }
-
-  /** Keep the previous flash keys `keep` accepts in {@link #reflashed}. */
-  #reflash(keep: (key: string) => boolean): void {
     // Null prototype: a stored key named `__proto__` stays an ordinary field.
     const kept: Record<string, unknown> = Object.create(null)
-    for (const [key, value] of Object.entries(this.#previousFlash)) {
-      if (keep(key)) kept[key] = value
+    for (const key of keys) {
+      pickFlashPath(this.#previousFlash, kept, flashPath(this.#previousFlash, key))
     }
+    this.#keepReflashed(kept)
+  }
+
+  /**
+   * Keep the previous flash data except these keys (AdonisJS `reflashExcept`).
+   * A key is a path, as with lodash `omit`: `errorsBag.email` drops that one
+   * message and keeps the rest of `errorsBag`.
+   */
+  reflashExcept(keys: string[]): void {
+    // Null prototype: a stored key named `__proto__` stays an ordinary field.
+    const kept: Record<string, unknown> = Object.create(null)
+    Object.assign(kept, this.#previousFlash)
+    for (const key of keys) omitFlashPath(kept, flashPath(kept, key))
+    this.#keepReflashed(kept)
+  }
+
+  /** Replace what an earlier `reflash*` call kept. */
+  #keepReflashed(kept: Record<string, unknown>): void {
     this.#reflashed = kept
     this.#dirty = true
   }
@@ -702,11 +801,17 @@ export class Session {
     return new ReadOnlyValuesStore(this.#previousFlash)
   }
 
-  /** Get a specific flash message from the previous request. */
+  /**
+   * Get a specific flash message from the previous request. A key is a path,
+   * as `flash()` writes it, unless the flash holds it as a key of its own.
+   */
   old<T = unknown>(key: string, defaultValue?: T): T {
     // Same contract as `get`: `T` is the caller's claim about a store that is
     // untyped by nature.
-    if (Object.hasOwn(this.#previousFlash, key)) return this.#previousFlash[key] as T
+    const value = Object.hasOwn(this.#previousFlash, key)
+      ? this.#previousFlash[key]
+      : this.flashMessages.get(key)
+    if (value !== undefined) return value as T
     return defaultValue as T
   }
 

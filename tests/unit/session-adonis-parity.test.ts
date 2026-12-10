@@ -110,6 +110,74 @@ describe('ream > session flash values', () => {
   })
 })
 
+describe('ream > session flash key paths', () => {
+  /** The session the next request sees, through a JSON store. */
+  const nextRequest = (s: Session): Session =>
+    new Session('sid', JSON.parse(JSON.stringify(s.toJSON())))
+
+  it('nests a dotted key, as lodash set does', () => {
+    const s = new Session('sid')
+    const form = { title: 'draft' }
+    s.flash('form', form)
+    s.flash('form.notice', 'saved')
+    s.flash('items', ['a', 'b'])
+    s.flash('items.1', 'c')
+    // A value flashed earlier is copied on the way, never mutated.
+    expect(form).toEqual({ title: 'draft' })
+
+    const next = nextRequest(s)
+    expect(next.flashMessages.all()).toEqual({
+      form: { title: 'draft', notice: 'saved' },
+      items: ['a', 'c'],
+    })
+    expect(next.flashMessages.get('form.notice')).toBe('saved')
+    expect(next.old('form.notice')).toBe('saved')
+  })
+
+  it('never reaches a prototype through a key path', () => {
+    const s = new Session('sid')
+    s.flash('__proto__.polluted', 'a')
+    s.flash('constructor.prototype.polluted', 'b')
+    s.flash('notice.__proto__.polluted', 'c')
+    expect(Reflect.get({}, 'polluted')).toBeUndefined()
+
+    const flash = s.toJSON().__flash
+    if (typeof flash !== 'object' || flash === null) throw new Error('nothing flashed')
+    const proto = Reflect.get(flash, '__proto__')
+    expect(Object.getPrototypeOf(proto)).toBeNull()
+    expect(proto).toEqual({ polluted: 'a' })
+
+    const next = nextRequest(s)
+    expect(next.flashMessages.get('__proto__.polluted')).toBe('a')
+    expect(next.flashMessages.get('constructor.prototype.polluted')).toBe('b')
+    expect(next.flashMessages.get('notice.__proto__.polluted')).toBe('c')
+  })
+
+  it('reflashes only or all but a key path, as lodash pick and omit do', () => {
+    const previous = JSON.parse(
+      '{"errorsBag":{"email":"bad","name":"short"},"notice":"n","a.b":1,"__proto__":{"x":1,"y":2}}',
+    )
+    const only = withPrevious(previous)
+    only.reflashOnly(['errorsBag.email', 'a.b', '__proto__.x'])
+    const kept = only.toJSON().__flash
+    if (typeof kept !== 'object' || kept === null) throw new Error('nothing flashed')
+    expect(Object.getOwnPropertyNames(kept).sort()).toEqual(['__proto__', 'a.b', 'errorsBag'])
+    expect(Reflect.get(kept, 'errorsBag')).toEqual({ email: 'bad' })
+    expect(Reflect.get(kept, '__proto__')).toEqual({ x: 1 })
+
+    const except = withPrevious(previous)
+    except.reflashExcept(['errorsBag.email', 'a.b', '__proto__.x'])
+    const rest = except.toJSON().__flash
+    if (typeof rest !== 'object' || rest === null) throw new Error('nothing flashed')
+    expect(Object.getOwnPropertyNames(rest).sort()).toEqual(['__proto__', 'errorsBag', 'notice'])
+    expect(Reflect.get(rest, 'errorsBag')).toEqual({ name: 'short' })
+    expect(Reflect.get(rest, '__proto__')).toEqual({ y: 2 })
+    // What this request reads of the previous flash is left whole.
+    expect(except.flashMessages.get('errorsBag.email')).toBe('bad')
+    expect(Reflect.get({}, 'x')).toBeUndefined()
+  })
+})
+
 describe('ream > intended URL', () => {
   it('remembers where the user was heading, then forgets it', () => {
     const s = new Session('sid')
