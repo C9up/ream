@@ -33,6 +33,62 @@ describe('ream > session reflash', () => {
     s.reflashExcept(['noise'])
     expect(s.toJSON().__flash).toEqual({ notice: 'saved' })
   })
+
+  const reflashes: Array<[string, (s: Session) => void]> = [
+    ['reflash', (s) => s.reflash()],
+    ['reflashOnly', (s) => s.reflashOnly(['notice', '__proto__'])],
+    ['reflashExcept', (s) => s.reflashExcept(['noise'])],
+  ]
+  it.each(reflashes)('lets a fresh flash win over %s, whatever the call order', (_, reflash) => {
+    const previous = JSON.parse('{"notice":"old","noise":1,"__proto__":"p"}')
+    const before = withPrevious(previous)
+    before.flash('notice', 'new')
+    reflash(before)
+    const after = withPrevious(previous)
+    reflash(after)
+    after.flash('notice', 'new')
+
+    for (const s of [before, after]) {
+      const flash = s.toJSON().__flash
+      if (typeof flash !== 'object' || flash === null) throw new Error('nothing flashed')
+      // The reflashed messages are spread under the fresh ones, never stored
+      // under their own entry.
+      expect(Object.getPrototypeOf(flash)).toBeNull()
+      expect(
+        Object.getOwnPropertyNames(flash)
+          .filter((key) => key !== 'noise')
+          .sort(),
+      ).toEqual(['__proto__', 'notice'])
+      expect(Reflect.get(flash, 'notice')).toBe('new')
+      expect(Reflect.get(flash, '__proto__')).toBe('p')
+    }
+  })
+
+  it('replaces what an earlier reflash kept', () => {
+    const s = withPrevious({ notice: 'saved', noise: 1 })
+    s.reflashOnly(['notice'])
+    s.reflashOnly(['noise'])
+    expect(s.toJSON().__flash).toEqual({ noise: 1 })
+  })
+})
+
+describe('ream > session flash values', () => {
+  const STORE_IN_FLASH = Symbol.for('store_in_flash')
+
+  it('stores nothing for an empty value under a key', () => {
+    const s = new Session('sid')
+    for (const value of ['', 0, false, null, undefined]) s.flash('empty', value)
+    expect(s.toJSON()).toEqual({})
+    expect(s.isDirty()).toBe(false)
+  })
+
+  it('leaves out an object that opted out of the flash store', () => {
+    const s = new Session('sid')
+    const upload = { name: 'cv.pdf', [STORE_IN_FLASH]: false }
+    s.flash('upload', upload)
+    s.flash({ file: upload, note: 'kept', kept: { [STORE_IN_FLASH]: true, id: 1 } })
+    expect(s.toJSON().__flash).toEqual({ note: 'kept', kept: { id: 1 } })
+  })
 })
 
 describe('ream > intended URL', () => {

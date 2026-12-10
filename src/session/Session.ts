@@ -98,6 +98,26 @@ const FLASH_KEY = '__flash'
 const FLASH_INPUT_KEY = 'input'
 
 /**
+ * Where `reflash*` keep the previous request's messages (AdonisJS's
+ * `reflashed` entry). The flash bag written to the store spreads them first
+ * and this request's own messages over them, so a fresh flash wins whatever
+ * the order of the calls.
+ */
+const REFLASHED_KEY = 'reflashed'
+
+/**
+ * The property an object sets to `false` to stay out of the flash store
+ * (AdonisJS `STORE_IN_FLASH`, a registry symbol, so any package can set it).
+ */
+const STORE_IN_FLASH = Symbol.for('store_in_flash')
+
+/** Whether a value may be flashed (AdonisJS `shouldFlashValue`). */
+function shouldFlashValue(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return true
+  return !(STORE_IN_FLASH in value) || Boolean(Reflect.get(value, STORE_IN_FLASH))
+}
+
+/**
  * Input a validation failure never flashes back: credentials and the CSRF
  * token would otherwise sit in clear text in the session store until the next
  * request. Upstream's list plus `passwordConfirmation`, the camelCase spelling
@@ -473,10 +493,23 @@ export class Session {
    * A key replaces what was flashed under it; an object is merged deeply into
    * what this request already flashed, as AdonisJS does, so two
    * `flashErrors` calls add up instead of the second replacing the first.
+   *
+   * As upstream, a key is flashed only with a truthy value, and an object
+   * whose `Symbol.for('store_in_flash')` property is falsy is never flashed,
+   * under a key or as a value of the object form.
    */
   flash(key: string | Record<string, unknown>, value?: unknown): void {
-    if (typeof key === 'string') this.#flashData[key] = value
-    else mergeFlashRecord(this.#flashData, key)
+    if (typeof key === 'string') {
+      if (!value || !shouldFlashValue(value)) return
+      this.#flashData[key] = value
+    } else {
+      // Null prototype: the keys are the caller's, `__proto__` included.
+      const flashable: Record<string, unknown> = Object.create(null)
+      for (const [name, entry] of Object.entries(key)) {
+        if (shouldFlashValue(entry)) flashable[name] = entry
+      }
+      mergeFlashRecord(this.#flashData, flashable)
+    }
     this.#dirty = true
   }
 
@@ -582,27 +615,50 @@ export class Session {
   /**
    * Keep the PREVIOUS request's flash data for one more request (AdonisJS
    * `reflash`) — what a redirect chain needs so a message survives the hop.
+   *
+   * The kept messages sit under their own entry, below this request's: a
+   * message flashed in this request wins, before or after the reflash. A later
+   * `reflash*` call replaces what an earlier one kept, as upstream.
    */
   reflash(): void {
-    // Key by key: the previous flash replaces, it is not merged deeply.
-    for (const [key, value] of Object.entries(this.#previousFlash)) this.flash(key, value)
+    this.#reflash(() => true)
   }
 
   /** Keep only these keys of the previous flash data (AdonisJS `reflashOnly`). */
   reflashOnly(keys: string[]): void {
-    for (const key of keys) {
-      if (Object.hasOwn(this.#previousFlash, key)) {
-        this.flash(key, this.#previousFlash[key])
-      }
-    }
+    const keep = new Set(keys)
+    this.#reflash((key) => keep.has(key))
   }
 
   /** Keep the previous flash data except these keys (AdonisJS `reflashExcept`). */
   reflashExcept(keys: string[]): void {
     const omit = new Set(keys)
+    this.#reflash((key) => !omit.has(key))
+  }
+
+  /** Put the previous flash keys `keep` accepts under {@link REFLASHED_KEY}. */
+  #reflash(keep: (key: string) => boolean): void {
+    // Null prototype: a stored key named `__proto__` stays an ordinary field.
+    const kept: Record<string, unknown> = Object.create(null)
     for (const [key, value] of Object.entries(this.#previousFlash)) {
-      if (!omit.has(key)) this.flash(key, value)
+      if (keep(key)) kept[key] = value
     }
+    this.#flashData[REFLASHED_KEY] = kept
+    this.#dirty = true
+  }
+
+  /**
+   * The flash bag {@link commit} writes (AdonisJS `commit`): the reflashed
+   * messages first, this request's own over them.
+   */
+  #outgoingFlash(): Record<string, unknown> {
+    const flash: Record<string, unknown> = Object.create(null)
+    const reflashed = this.#flashData[REFLASHED_KEY]
+    if (isPlainRecord(reflashed)) Object.assign(flash, reflashed)
+    for (const [key, value] of Object.entries(this.#flashData)) {
+      if (key !== REFLASHED_KEY) flash[key] = value
+    }
+    return flash
   }
 
   // ─── Intended URL ─────────────────────────────────────────
@@ -659,8 +715,9 @@ export class Session {
   /** Serialize for storage. Includes flash data for next request. */
   toJSON(): Record<string, unknown> {
     const result = { ...this.#data }
-    if (Object.keys(this.#flashData).length > 0) {
-      result[FLASH_KEY] = this.#flashData
+    const flash = this.#outgoingFlash()
+    if (Object.keys(flash).length > 0) {
+      result[FLASH_KEY] = flash
     }
     return result
   }
@@ -687,7 +744,7 @@ export class Session {
    * a session carrying only a flash message still has something to write.
    */
   get isEmpty(): boolean {
-    return Object.keys(this.#data).length === 0 && Object.keys(this.#flashData).length === 0
+    return Object.keys(this.#data).length === 0 && Object.keys(this.#outgoingFlash()).length === 0
   }
 
   /**
