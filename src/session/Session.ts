@@ -17,7 +17,7 @@ import {
   E_SESSION_STORE_NOT_CONDITIONAL,
   E_SESSION_TAGGING_NOT_SUPPORTED,
 } from './errors.js'
-import { ReadOnlyValuesStore } from './ReadOnlyValuesStore.js'
+import { keyPath, ReadOnlyValuesStore } from './ReadOnlyValuesStore.js'
 
 export interface SessionDriver {
   /**
@@ -270,15 +270,6 @@ function mergeFlashRecord(
 
 /** A record or an array: what a flash key path walks through. */
 type FlashContainer = Record<string, unknown> | unknown[]
-
-/**
- * The path a flash key addresses inside `container` (lodash `castPath`, which
- * AdonisJS's flash store goes through): `form.notice` is `notice` inside
- * `form`, unless `container` already holds `form.notice` as a key of its own.
- */
-function flashPath(container: FlashContainer, key: string): string[] {
-  return Object.hasOwn(container, key) ? [key] : key.split('.')
-}
 
 /**
  * A one-level copy of `value` to write a path into: an array stays an array,
@@ -588,7 +579,7 @@ export class Session {
   flash(key: string | Record<string, unknown>, value?: unknown): void {
     if (typeof key === 'string') {
       if (!value || !shouldFlashValue(value)) return
-      setFlashPath(this.#flashData, flashPath(this.#flashData, key), value)
+      setFlashPath(this.#flashData, keyPath(this.#flashData, key), value)
     } else {
       // Null prototype: the keys are the caller's, `__proto__` included.
       const flashable: Record<string, unknown> = Object.create(null)
@@ -720,7 +711,7 @@ export class Session {
     // Null prototype: a stored key named `__proto__` stays an ordinary field.
     const kept: Record<string, unknown> = Object.create(null)
     for (const key of keys) {
-      pickFlashPath(this.#previousFlash, kept, flashPath(this.#previousFlash, key))
+      pickFlashPath(this.#previousFlash, kept, keyPath(this.#previousFlash, key))
     }
     this.#keepReflashed(kept)
   }
@@ -734,7 +725,7 @@ export class Session {
     // Null prototype: a stored key named `__proto__` stays an ordinary field.
     const kept: Record<string, unknown> = Object.create(null)
     Object.assign(kept, this.#previousFlash)
-    for (const key of keys) omitFlashPath(kept, flashPath(kept, key))
+    for (const key of keys) omitFlashPath(kept, keyPath(kept, key))
     this.#keepReflashed(kept)
   }
 
@@ -808,9 +799,7 @@ export class Session {
   old<T = unknown>(key: string, defaultValue?: T): T {
     // Same contract as `get`: `T` is the caller's claim about a store that is
     // untyped by nature.
-    const value = Object.hasOwn(this.#previousFlash, key)
-      ? this.#previousFlash[key]
-      : this.flashMessages.get(key)
+    const value = this.flashMessages.get(key)
     if (value !== undefined) return value as T
     return defaultValue as T
   }

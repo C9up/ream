@@ -134,6 +134,18 @@ describe('ream > session flash key paths', () => {
     expect(next.old('form.notice')).toBe('saved')
   })
 
+  it('reads back a flat key that holds a dot', () => {
+    const s = new Session('sid')
+    s.flash({ 'form.notice': 'flat' })
+    s.flash('form.title', 'nested')
+
+    const next = nextRequest(s)
+    expect(next.flashMessages.get('form.notice')).toBe('flat')
+    expect(next.flashMessages.has('form.notice')).toBe(true)
+    expect(next.flashMessages.get('form.title')).toBe('nested')
+    expect(next.old('form.notice')).toBe('flat')
+  })
+
   it('never reaches a prototype through a key path', () => {
     const s = new Session('sid')
     s.flash('__proto__.polluted', 'a')

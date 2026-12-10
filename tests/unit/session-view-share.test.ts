@@ -24,6 +24,16 @@ describe('ream > ReadOnlyValuesStore', () => {
     expect(store.has(['errorsBag', 'email'])).toBe(true)
   })
 
+  it('reads a key that holds a dot before walking the path, as lodash get does', () => {
+    const store = new ReadOnlyValuesStore({ 'a.b': 'flat', a: { b: 'nested' }, c: { d: 'nested' } })
+    expect(store.get('a.b')).toBe('flat')
+    expect(store.has('a.b')).toBe(true)
+    expect(store.get(['a', 'b'])).toBe('nested')
+    expect(store.get('c.d')).toBe('nested')
+    // Own keys only: an inherited member is neither a key nor a path start.
+    expect(store.get('constructor.name')).toBeUndefined()
+  })
+
   it('falls back to the default when any segment is missing', () => {
     const store = new ReadOnlyValuesStore({ a: { b: 1 } })
     expect(store.get('a.missing', 'd')).toBe('d')
