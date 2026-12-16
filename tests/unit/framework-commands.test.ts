@@ -8,7 +8,7 @@
  * an operator gets when the provider is not registered.
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Application } from '../../src/Application.js'
 import { getCommand, getMetaData } from '../../src/commands/index.js'
 import Migrate from '../../src/commands/Migrate.js'
@@ -17,6 +17,7 @@ import MigrateStatus from '../../src/commands/MigrateStatus.js'
 import ScheduleList from '../../src/commands/ScheduleList.js'
 import ScheduleRun from '../../src/commands/ScheduleRun.js'
 import { Kernel } from '../../src/console/Kernel.js'
+import { Prompt } from '../../src/console/prompts.js'
 import { MigrationRegistry } from '../../src/migrations/MigrationRegistry.js'
 import type {
   MigrationRunnerContract,
@@ -197,8 +198,9 @@ describe('ream > migrate commands', () => {
   async function runMigrate(
     application: Application,
     argv: string[],
+    prompt = new Prompt(),
   ): Promise<{ output: string; exitCode: number | undefined }> {
-    const kernel = new Kernel({ startApp: async () => application })
+    const kernel = new Kernel({ startApp: async () => application, prompt })
     kernel.ui.switchMode('raw')
     kernel.register(Migrate).register(MigrateRollback).register(MigrateStatus)
     const command = await kernel.exec(defined(argv[0]), argv.slice(1))
@@ -278,6 +280,71 @@ describe('ream > migrate commands', () => {
     const { output } = await runMigrate(application, ['migrate:status'])
     expect(output).toContain('[atlas] ✓ 0_users (batch 1)')
     expect(output).toContain('[atlas] ○ 1_posts')
+  })
+
+  describe('in production', () => {
+    const CONSENT = 'You are in production environment. Want to continue running migrations?'
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    function migrating(): { application: Application; migrate: ReturnType<typeof vi.fn> } {
+      vi.stubEnv('NODE_ENV', 'production')
+      const migrate = vi.fn(async () => ['0001_drop_column'])
+      return { application: registryWith([source('atlas', { migrate })]), migrate }
+    }
+
+    it('migrates nothing when the operator refuses, and exits 1', async () => {
+      const { application, migrate } = migrating()
+      const prompt = new Prompt()
+      prompt.trap(CONSENT).reject()
+
+      const { output, exitCode } = await runMigrate(application, ['migrate'], prompt)
+
+      expect(migrate).not.toHaveBeenCalled()
+      expect(exitCode).toBe(1)
+      expect(output).toContain('Migrations skipped: production consent not given.')
+    })
+
+    it('migrates nothing when no prompt can be shown (a deploy script)', async () => {
+      const { application, migrate } = migrating()
+      // No trap and no TTY under vitest: the prompt rejects, which is a "no".
+      const { exitCode } = await runMigrate(application, ['migrate'])
+
+      expect(migrate).not.toHaveBeenCalled()
+      expect(exitCode).toBe(1)
+    })
+
+    it('migrates once the operator consents', async () => {
+      const { application, migrate } = migrating()
+      const prompt = new Prompt()
+      prompt.trap(CONSENT).accept()
+
+      const { output } = await runMigrate(application, ['migrate'], prompt)
+
+      expect(migrate).toHaveBeenCalledOnce()
+      expect(output).toContain('[atlas] migrated: 0001_drop_column')
+    })
+
+    it('migrates without asking under --force', async () => {
+      const { application, migrate } = migrating()
+      const { exitCode } = await runMigrate(application, ['migrate', '--force'])
+
+      expect(migrate).toHaveBeenCalledOnce()
+      expect(exitCode).toBe(0)
+    })
+
+    it('lets migrate:status look without asking', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      const status = vi.fn(async () => [])
+      const { exitCode } = await runMigrate(registryWith([source('atlas', { status })]), [
+        'migrate:status',
+      ])
+
+      expect(status).toHaveBeenCalledOnce()
+      expect(exitCode).toBe(0)
+    })
   })
 
   it('treats an empty registry as a state, not a failure', async () => {

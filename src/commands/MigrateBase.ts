@@ -32,13 +32,50 @@ export abstract class MigrateBase extends BaseCommand {
   /** What to do with one store. Implemented by each command. */
   protected abstract migrateSource(source: RegisteredMigrationSource): Promise<void>
 
+  /**
+   * Whether the run may go ahead, asked once before the first store is
+   * touched. Read-only commands keep this default; the ones that change a
+   * schema answer with {@link MigrateBase.productionConsent}.
+   */
+  protected async mayRun(): Promise<boolean> {
+    return true
+  }
+
   async run(): Promise<void> {
     const sources = await this.#resolveSources()
     if (sources === undefined) return
+    if (!(await this.mayRun())) return
 
     for (const source of sources) {
       await this.migrateSource(source)
     }
+  }
+
+  /**
+   * Lucid's production gate (`migration:run`, `migration:rollback`): outside
+   * production, or with `--force`, go ahead; in production, ask. A prompt that
+   * cannot be shown (no TTY, as in a deploy script) or is cancelled is a "no".
+   *
+   * NAMED DEVIATION - a refusal exits 1, where Lucid returns quietly with 0. A
+   * deploy pipeline that forgot `--force` would otherwise carry on as if the
+   * schema were up to date.
+   */
+  protected async productionConsent(force: boolean | undefined): Promise<boolean> {
+    if (force === true || !this.app.inProduction) return true
+    let consented = false
+    try {
+      consented = await this.prompt.confirm(
+        'You are in production environment. Want to continue running migrations?',
+      )
+    } catch {
+      consented = false
+    }
+    if (!consented) {
+      this.logger.error('Migrations skipped: production consent not given.')
+      this.logger.error('  Pass --force to run them in production without a prompt.')
+      this.exitCode = 1
+    }
+    return consented
   }
 
   /** The line every message is prefixed with, so multi-store output stays legible. */
