@@ -28,6 +28,7 @@ import {
   E_SCHEDULER_CRON_NO_FIRE,
   E_SCHEDULER_DUPLICATE_TASK,
   E_SCHEDULER_INVALID_CRON,
+  E_SCHEDULER_INVALID_TIMEZONE,
   E_SCHEDULER_NATIVE_ERROR,
 } from '../errors/codes.js'
 import { readNativePayload } from '../errors/native.js'
@@ -49,7 +50,23 @@ export interface ScheduleInvocation {
 export interface TaskInfo {
   name: string
   cronExpr: string
+  /** The IANA time zone the cron fields are read in; `UTC` by default. */
+  timezone: string
   nextRun: number | null
+}
+
+/** Options of {@link Scheduler.register}. */
+export interface TaskOptions {
+  /**
+   * IANA time zone the cron fields are read in, such as `Europe/Paris`.
+   * Omitted, they are read in UTC.
+   *
+   * NAMED DEVIATION: upstream (`@adonisjs/scheduler`, node-cron) reads them
+   * in the process local time when no zone is given. UTC is kept as the
+   * default so the same expression fires at the same instant on every host,
+   * whatever its `TZ`.
+   */
+  timezone?: string
 }
 
 /**
@@ -92,6 +109,7 @@ interface NativeScheduler {
     name: string,
     cronExpr: string,
     callback: (payload: ScheduleInvocation) => void | Promise<void>,
+    timezone?: string,
   ): void
   unregister(name: string): void
   start(): void
@@ -161,6 +179,7 @@ const NATIVE_ERRORS = {
   INVALID_CRON: E_SCHEDULER_INVALID_CRON,
   CRON_NO_FIRE: E_SCHEDULER_CRON_NO_FIRE,
   DUPLICATE_TASK: E_SCHEDULER_DUPLICATE_TASK,
+  INVALID_TIMEZONE: E_SCHEDULER_INVALID_TIMEZONE,
   E_NATIVE_CALLBACK_FAILED,
 } as const
 
@@ -172,9 +191,10 @@ function isNativeErrorCode(code: unknown): code is keyof typeof NATIVE_ERRORS {
  * Rethrow a native error as the scheduler error it means. The Rust side
  * ships `{ code, message, hint }` as JSON in the message; a refused cron
  * expression, one that never fires and a duplicate task name each have their
- * own code, a callback napi could not hold has the shared native one, and
- * anything else (a poisoned lock, a caught panic, a message that is not that
- * JSON) is `E_SCHEDULER_NATIVE_ERROR`. The native error is the `cause`.
+ * own code, and so does an unknown time zone; a callback napi could not hold
+ * has the shared native one, and anything else (a poisoned lock, a caught
+ * panic, a message that is not that JSON) is `E_SCHEDULER_NATIVE_ERROR`. The
+ * native error is the `cause`.
  */
 function translateNativeError(e: unknown): Exception {
   const payload = readNativePayload(e)
@@ -199,7 +219,7 @@ function translateNativeError(e: unknown): Exception {
  * scheduler.stop()
  * ```
  *
- * All schedules evaluate in UTC. Missed fires after a runtime stall are
+ * Schedules are read in UTC unless a task names its own time zone. Missed fires after a runtime stall are
  * dropped, not replayed (see `ream-scheduler` crate docs).
  */
 export class Scheduler {
@@ -209,6 +229,7 @@ export class Scheduler {
     string,
     {
       cronExpr: string
+      timezone: string
       /** The user's raw callback — `runTaskNow` calls this directly
        *  via {@link Scheduler.#runOnce} so the admin-override path
        *  bypasses the lock backend but still runs through the shared
@@ -375,6 +396,11 @@ export class Scheduler {
   /**
    * Register a recurring task.
    *
+   * The cron fields are read in `options.timezone` (an IANA name) or in UTC.
+   * Across a daylight saving change, a time the clocks skip fires once, just
+   * after the gap (02:30 becomes 03:30), and a time they repeat fires once,
+   * on its first pass. An unknown zone throws `E_SCHEDULER_INVALID_TIMEZONE`.
+   *
    * The callback is invoked by the Rust ticker when the cron schedule
    * fires. Exceptions thrown synchronously or rejected asynchronously
    * are caught here so they never surface back to the Rust side; when
@@ -396,6 +422,7 @@ export class Scheduler {
     name: string,
     cronExpr: string,
     callback: (payload: ScheduleInvocation) => void | Promise<void>,
+    options: TaskOptions = {},
   ): void {
     if (typeof callback !== 'function') {
       throw new E_SCHEDULE_INVALID_CALLBACK([name, typeof callback])
@@ -450,11 +477,11 @@ export class Scheduler {
       }
     }
     try {
-      this.#inner.register(name, cronExpr, wrapped)
+      this.#inner.register(name, cronExpr, wrapped, options.timezone)
     } catch (e) {
       throw translateNativeError(e)
     }
-    this.#tasks.set(name, { cronExpr, callback })
+    this.#tasks.set(name, { cronExpr, timezone: options.timezone ?? 'UTC', callback })
   }
 
   /**
@@ -567,8 +594,8 @@ export class Scheduler {
    */
   listTasks(): TaskInfo[] {
     const out: TaskInfo[] = []
-    for (const [name, { cronExpr }] of this.#tasks) {
-      out.push({ name, cronExpr, nextRun: this.nextRun(name) })
+    for (const [name, { cronExpr, timezone }] of this.#tasks) {
+      out.push({ name, cronExpr, timezone, nextRun: this.nextRun(name) })
     }
     return out
   }

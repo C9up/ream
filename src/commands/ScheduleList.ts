@@ -43,6 +43,7 @@ export default class ScheduleList extends BaseCommand {
       [
         'NAME'.padEnd(32),
         'CRON'.padEnd(18),
+        'TIMEZONE'.padEnd(20),
         'NEXT RUN'.padEnd(22),
         'LAST RUN'.padEnd(22),
         'RUNS'.padStart(6),
@@ -57,6 +58,7 @@ export default class ScheduleList extends BaseCommand {
         [
           truncate(task.name, 32).padEnd(32),
           truncate(task.cronExpr, 18).padEnd(18),
+          truncate(task.timezone, 20).padEnd(20),
           asDate(task.nextRun).padEnd(22),
           asDate(stats.lastRunMs).padEnd(22),
           String(stats.runCount).padStart(6),

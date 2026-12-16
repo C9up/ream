@@ -21,6 +21,20 @@ describe('@Schedule decorator', () => {
     expect(meta[0]?.target).toBe(Jobs)
   })
 
+  it('stores the time zone a decorated method asks for', () => {
+    class Jobs {
+      @Schedule('0 9 * * *', { timezone: 'Europe/Paris' })
+      digest() {}
+
+      @Schedule('0 3 * * *')
+      purge() {}
+    }
+
+    const byMethod = new Map(getScheduleMetadata(Jobs).map((m) => [m.methodName, m.timezone]))
+    expect(byMethod.get('digest')).toBe('Europe/Paris')
+    expect(byMethod.get('purge')).toBeUndefined()
+  })
+
   it('accumulates multiple @Schedule decorators on different methods', () => {
     class Jobs {
       @Schedule('0 0 * * *')

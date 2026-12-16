@@ -150,7 +150,7 @@ export class ScheduleProvider extends Provider {
           throw new E_SCHEDULE_ANONYMOUS_CLASS()
         }
 
-        for (const { cronExpr, methodName } of schedules) {
+        for (const { cronExpr, timezone, methodName } of schedules) {
           // Reject symbol method keys — `String(Symbol('x'))` yields
           // `Symbol(x)` which collides across distinct symbol instances
           // sharing the same description. String keys are the
@@ -163,16 +163,21 @@ export class ScheduleProvider extends Provider {
           // Registered on an earlier pass: skip rather than fire it twice.
           if (this.#known.has(taskName)) continue
           try {
-            this.scheduler.register(taskName, cronExpr, async () => {
-              // Resolve from the container on every fire so transient
-              // services get a fresh instance each run.
-              const instance = await this.app.container.make<Record<string, unknown>>(target)
-              const method = instance[methodName]
-              if (typeof method !== 'function') {
-                throw new E_SCHEDULE_METHOD_NOT_FOUND([taskName])
-              }
-              await (method as (...args: unknown[]) => unknown).call(instance)
-            })
+            this.scheduler.register(
+              taskName,
+              cronExpr,
+              async () => {
+                // Resolve from the container on every fire so transient
+                // services get a fresh instance each run.
+                const instance = await this.app.container.make<Record<string, unknown>>(target)
+                const method = instance[methodName]
+                if (typeof method !== 'function') {
+                  throw new E_SCHEDULE_METHOD_NOT_FOUND([taskName])
+                }
+                await (method as (...args: unknown[]) => unknown).call(instance)
+              },
+              { timezone },
+            )
             registered.push(taskName)
             this.#known.add(taskName)
           } catch (cause) {

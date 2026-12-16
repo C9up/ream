@@ -45,8 +45,37 @@ describe('Scheduler (wrapper)', () => {
     expect(name).toBe('cleanup')
     expect(cron).toBe('*/5 * * * *')
     expect(scheduler.listTasks()).toEqual([
-      { name: 'cleanup', cronExpr: '*/5 * * * *', nextRun: null },
+      { name: 'cleanup', cronExpr: '*/5 * * * *', timezone: 'UTC', nextRun: null },
     ])
+  })
+
+  it('register hands the task time zone to the native surface and lists it', () => {
+    const { native, scheduler } = build()
+    scheduler.register('digest', '0 9 * * *', () => {}, { timezone: 'Europe/Paris' })
+    expect(native.register.mock.calls[0]?.[3]).toBe('Europe/Paris')
+    expect(scheduler.listTasks()).toEqual([
+      { name: 'digest', cronExpr: '0 9 * * *', timezone: 'Europe/Paris', nextRun: null },
+    ])
+  })
+
+  it('rethrows an unknown native time zone as E_SCHEDULER_INVALID_TIMEZONE', () => {
+    const { native, scheduler } = build()
+    native.register.mockImplementationOnce(() => {
+      throw new Error(
+        JSON.stringify({
+          code: 'INVALID_TIMEZONE',
+          message: "Unknown time zone 'Mars/Base'",
+          hint: 'Use an IANA time zone name, such as Europe/Paris or America/New_York',
+        }),
+      )
+    })
+    expect(() => scheduler.register('m', '0 9 * * *', () => {}, { timezone: 'Mars/Base' })).toThrow(
+      expect.objectContaining({
+        code: 'E_SCHEDULER_INVALID_TIMEZONE',
+        message: "Unknown time zone 'Mars/Base'",
+      }),
+    )
+    expect(scheduler.listTasks()).toEqual([])
   })
 
   it('wraps the user callback so synchronous throws never propagate to the Rust ticker', async () => {
@@ -164,8 +193,8 @@ describe('Scheduler (wrapper)', () => {
     scheduler.register('b', '*/5 * * * *', () => {})
     const list = scheduler.listTasks().sort((x, y) => x.name.localeCompare(y.name))
     expect(list).toEqual([
-      { name: 'a', cronExpr: '0 * * * *', nextRun: 42 },
-      { name: 'b', cronExpr: '*/5 * * * *', nextRun: 99 },
+      { name: 'a', cronExpr: '0 * * * *', timezone: 'UTC', nextRun: 42 },
+      { name: 'b', cronExpr: '*/5 * * * *', timezone: 'UTC', nextRun: 99 },
     ])
   })
 

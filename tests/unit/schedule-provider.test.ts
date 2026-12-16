@@ -1,7 +1,13 @@
 import 'reflect-metadata'
 import type { Exception } from '@c9up/flare'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AppContext, ScheduleInvocation, Scheduler, TaskInfo } from '../../src/index.js'
+import type {
+  AppContext,
+  ScheduleInvocation,
+  Scheduler,
+  TaskInfo,
+  TaskOptions,
+} from '../../src/index.js'
 import {
   Container,
   clearServiceRegistry,
@@ -22,6 +28,7 @@ class MockScheduler {
     name: string
     cronExpr: string
     callback: (payload: ScheduleInvocation) => void | Promise<void>
+    options: TaskOptions | undefined
   }> = []
   unregistrations: string[] = []
   started = 0
@@ -35,6 +42,7 @@ class MockScheduler {
     name: string,
     cronExpr: string,
     callback: (payload: ScheduleInvocation) => void | Promise<void>,
+    options?: TaskOptions,
   ): void {
     if (this.registerError && this.registerErrorAtIndex === null) throw this.registerError
     if (
@@ -44,7 +52,7 @@ class MockScheduler {
     ) {
       throw this.registerError
     }
-    this.registrations.push({ name, cronExpr, callback })
+    this.registrations.push({ name, cronExpr, callback, options })
   }
   unregister(name: string): void {
     this.unregistrations.push(name)
@@ -101,6 +109,28 @@ describe('ScheduleProvider > discovery + registration', () => {
     const byName = new Map(scheduler.registrations.map((r) => [r.name, r.cronExpr]))
     expect(byName.get('Cleanup.purgeTmp')).toBe('*/5 * * * *')
     expect(byName.get('Cleanup.purgeArchive')).toBe('0 3 * * *')
+  })
+
+  it('registers each task in the time zone its @Schedule names', async () => {
+    @Service()
+    class Digest {
+      @Schedule('0 9 * * *', { timezone: 'Europe/Paris' })
+      morning() {}
+
+      @Schedule('0 3 * * *')
+      nightly() {}
+    }
+    expect(Digest).toBeDefined()
+
+    const scheduler = new MockScheduler()
+    const provider = new ScheduleProvider(buildApp(new Container()), {
+      scheduler: scheduler as unknown as Scheduler,
+    })
+    await provider.boot()
+
+    const zones = new Map(scheduler.registrations.map((r) => [r.name, r.options?.timezone]))
+    expect(zones.get('Digest.morning')).toBe('Europe/Paris')
+    expect(zones.get('Digest.nightly')).toBeUndefined()
   })
 
   it('resolves the service via container.make on EACH invocation, not at registration', async () => {

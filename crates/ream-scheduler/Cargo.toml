@@ -10,7 +10,10 @@ description = "Cron parser + task ticker core for the Ream scheduler"
 crate-type = ["lib"]
 
 [dependencies]
-jiff = { version = "0.2", default-features = false, features = ["std"] }
+# Time zones for per-task schedules: the system zoneinfo when the host has
+# one (it follows the OS tzdata updates), the bundled copy otherwise (Windows,
+# distroless and other images without tzdata).
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 ream-napi-core = { path = "../ream-napi-core" }
 

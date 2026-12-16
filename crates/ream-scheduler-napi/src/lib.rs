@@ -114,17 +114,19 @@ impl RustScheduler {
         }
     }
 
-    /// Register a task. `cronExpr` is a standard 5-field cron expression
-    /// evaluated in UTC.
+    /// Register a task. `cronExpr` is a standard 5-field cron expression,
+    /// read in `timezone` (an IANA name) or in UTC when it is omitted.
     ///
-    /// Throws with `DUPLICATE_TASK` if `name` already exists, or
-    /// `INVALID_CRON` if the expression is malformed.
+    /// Throws with `DUPLICATE_TASK` if `name` already exists,
+    /// `INVALID_CRON` if the expression is malformed, or `INVALID_TIMEZONE`
+    /// if the zone is unknown.
     #[napi]
     pub fn register(
         &self,
         name: String,
         cron_expr: String,
         callback: Function<'static, Unknown<'static>, Unknown<'static>>,
+        timezone: Option<String>,
     ) -> Result<()> {
         // Weak, with an unbounded queue and non-blocking calls: see
         // `WeakTaskCallback`.
@@ -143,7 +145,7 @@ impl RustScheduler {
         catch_unwind_napi(std::panic::AssertUnwindSafe(move || {
             let invoker: Arc<dyn TaskInvoker> = Arc::new(JsTaskInvoker { tsfn });
             inner
-                .register(name, &cron_expr, invoker)
+                .register(name, &cron_expr, timezone.as_deref(), invoker)
                 .map_err(ream_err_to_napi)?;
             Ok(())
         }))

@@ -1277,6 +1277,12 @@ export const E_SCHEDULER_CRON_NO_FIRE = createError<[string]>('%s', 'E_SCHEDULER
 /** The native scheduler already has a task of that name. */
 export const E_SCHEDULER_DUPLICATE_TASK = createError<[string]>('%s', 'E_SCHEDULER_DUPLICATE_TASK')
 
+/** The native scheduler does not know the time zone a task asked for. */
+export const E_SCHEDULER_INVALID_TIMEZONE = createError<[string]>(
+  '%s',
+  'E_SCHEDULER_INVALID_TIMEZONE',
+)
+
 /** No prebuilt native binary exists for this platform. */
 export const E_REAM_NAPI_UNSUPPORTED_PLATFORM = createError<[string]>(
   'Unsupported platform: %s',

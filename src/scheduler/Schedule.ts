@@ -12,11 +12,14 @@
 import 'reflect-metadata'
 import { E_SCHEDULE_INVALID_TARGET } from '../errors/codes.js'
 import type { Constructor } from '../helpers/types.js'
+import type { TaskOptions } from './Scheduler.js'
 
 export const SCHEDULE_METADATA_KEY = Symbol('ream:schedule')
 
 export interface ScheduleMetadata {
   cronExpr: string
+  /** IANA time zone the cron fields are read in; UTC when absent. */
+  timezone?: string
   methodName: string | symbol
   target: Constructor
 }
@@ -25,8 +28,9 @@ export interface ScheduleMetadata {
  * Declares that a method should run on a cron schedule.
  *
  * Expressions are standard 5-field cron (minute hour day-of-month month
- * day-of-week), evaluated in **UTC** by the Rust core — callers that
- * want local-time semantics must pre-translate.
+ * day-of-week), read in UTC by the Rust core, or in the IANA time zone
+ * given as `options.timezone` (see `Scheduler.register` for daylight
+ * saving).
  *
  * Multiple `@Schedule` decorators on different methods of the same class
  * accumulate into an array rather than overwriting each other. Metadata
@@ -45,10 +49,13 @@ export interface ScheduleMetadata {
  * class Cleanup {
  *   @Schedule('0 *\/5 * * *')
  *   async runCleanup() { ... }
+ *
+ *   @Schedule('0 9 * * 1-5', { timezone: 'Europe/Paris' })
+ *   async sendDigest() { ... }
  * }
  * ```
  */
-export function Schedule(cronExpr: string): MethodDecorator {
+export function Schedule(cronExpr: string, options: TaskOptions = {}): MethodDecorator {
   return (target, propertyKey, descriptor) => {
     // Reject static methods. For a static, `target` IS the constructor
     // (callable function); for an instance method, `target` is the
@@ -80,7 +87,7 @@ export function Schedule(cronExpr: string): MethodDecorator {
     // not mutate the base class's shared array; each class owns its own
     // schedule list. Matches the convention in decorators/Service.ts.
     const existing: ScheduleMetadata[] = Reflect.getOwnMetadata(SCHEDULE_METADATA_KEY, ctor) ?? []
-    existing.push({ cronExpr, methodName: propertyKey, target: ctor })
+    existing.push({ cronExpr, timezone: options.timezone, methodName: propertyKey, target: ctor })
     Reflect.defineMetadata(SCHEDULE_METADATA_KEY, existing, ctor)
   }
 }

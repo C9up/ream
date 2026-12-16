@@ -28,6 +28,7 @@ import { defined } from '../__helpers__/defined.js'
 interface FakeTask {
   name: string
   cronExpr: string
+  timezone: string
   nextRun: number | null
 }
 
@@ -101,11 +102,18 @@ describe('ream > schedule commands', () => {
 
   it('lists the registered tasks with their next run and stats', async () => {
     const application = schedulerWith([
-      { name: 'reports:daily', cronExpr: '0 3 * * *', nextRun: 1_700_000_600_000 },
+      {
+        name: 'reports:daily',
+        cronExpr: '0 3 * * *',
+        timezone: 'Europe/Paris',
+        nextRun: 1_700_000_600_000,
+      },
     ])
     const { output } = await run(application, ['schedule:list'])
 
     expect(output).toContain('NAME')
+    expect(output).toContain('TIMEZONE')
+    expect(output).toContain('Europe/Paris')
     expect(output).toContain('reports:daily')
     expect(output).toContain('0 3 * * *')
     expect(output).toContain(new Date(1_700_000_600_000).toISOString())

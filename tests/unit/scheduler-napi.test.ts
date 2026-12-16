@@ -57,6 +57,27 @@ describeIfAvailable('Scheduler (NAPI integration)', () => {
     )
   })
 
+  it('reads the cron fields in the time zone a task names', () => {
+    const s = tryBuildRealScheduler() as Scheduler
+    // Tokyo keeps UTC+9 all year: 09:00 there is 00:00 UTC on any date.
+    s.register('napi-test-tokyo', '0 9 * * *', () => {}, { timezone: 'Asia/Tokyo' })
+    s.register('napi-test-utc', '0 9 * * *', () => {})
+    const tokyo = s.nextRun('napi-test-tokyo')
+    const utc = s.nextRun('napi-test-utc')
+    expect(tokyo === null ? null : new Date(tokyo).toISOString().slice(11)).toBe('00:00:00.000Z')
+    expect(utc === null ? null : new Date(utc).toISOString().slice(11)).toBe('09:00:00.000Z')
+    s.unregister('napi-test-tokyo')
+    s.unregister('napi-test-utc')
+  })
+
+  it('an unknown time zone surfaces E_SCHEDULER_INVALID_TIMEZONE from Rust', () => {
+    const s = tryBuildRealScheduler() as Scheduler
+    expect(() =>
+      s.register('napi-test-zone', '0 9 * * *', () => {}, { timezone: 'Mars/Olympus_Mons' }),
+    ).toThrow(expect.objectContaining({ code: 'E_SCHEDULER_INVALID_TIMEZONE' }))
+    expect(s.nextRun('napi-test-zone')).toBeNull()
+  })
+
   it('unregister clears nextRun for a previously-registered task', () => {
     const s = tryBuildRealScheduler() as Scheduler
     s.register('napi-test-rm', '*/1 * * * *', () => {})

@@ -28,5 +28,6 @@ export type {
   ScheduleInvocation,
   SchedulerOptions,
   TaskInfo,
+  TaskOptions,
 } from './Scheduler.js'
 export { Scheduler } from './Scheduler.js'

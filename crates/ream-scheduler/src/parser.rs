@@ -30,14 +30,28 @@
 //!
 //! # Timezone
 //!
-//! Schedules evaluate in **UTC**: `next_after(instant)` takes and returns a
-//! [`Timestamp`], and the scheduler always queries it with
-//! `Timestamp::now()`. `"0 9 * * *"` therefore fires at 09:00 UTC, every day,
-//! with no daylight-saving gap or repeat. Callers that need local-time
-//! semantics must translate the expression before passing it here.
+//! A schedule reads its fields in one time zone: UTC unless
+//! [`Schedule::in_timezone`] names another. `next_after(instant)` takes and
+//! returns a [`Timestamp`], and the scheduler always queries it with
+//! `Timestamp::now()`. `"0 9 * * *"` in `Europe/Paris` fires at 09:00 Paris
+//! time all year, whatever the offset.
+//!
+//! Daylight saving moves two kinds of wall-clock time, and each still fires
+//! exactly once:
+//!
+//! - a time skipped when clocks go forward (02:30 in Paris on the last Sunday
+//!   of March) fires as late as the gap is long, at 03:30;
+//! - a time repeated when clocks go back (02:30 on the last Sunday of October)
+//!   fires on its first pass only. A task that fires every few minutes
+//!   therefore pauses during the repeated hour.
+//!
+//! NAMED DEVIATION from the AdonisJS scheduler (node-cron), which matches the
+//! wall clock second by second: there, a skipped time never fires and a
+//! repeated one fires twice. A daily job set inside the change hour would lose
+//! a day or run twice.
 
 use jiff::civil::{self, Date};
-use jiff::tz::Offset;
+use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use ream_napi_core::ReamError;
 
@@ -84,23 +98,55 @@ pub struct Schedule {
     days_of_month: FieldSet,
     months: FieldSet,
     days_of_week: FieldSet,
+    timezone: TimeZone,
 }
 
 impl Schedule {
+    /// Read the fields in `timezone` instead of UTC.
+    pub fn in_timezone(self, timezone: TimeZone) -> Self {
+        Self { timezone, ..self }
+    }
+
     /// Compute the next fire instant strictly after `instant`, or `None` when
     /// the schedule has no fire left before the end of [`LAST_YEAR`].
     pub fn next_after(&self, instant: Timestamp) -> Option<Timestamp> {
-        let now = Offset::UTC.to_datetime(instant);
+        let one_minute = jiff::SignedDuration::from_mins(1);
+        // Read `instant` with the smaller of today's offset and yesterday's.
+        // Just after clocks go forward, that is the wall clock from before
+        // the gap, so a skipped time whose shifted fire is still ahead (02:30
+        // firing at 03:30, asked at 03:10) is not jumped over. Candidates
+        // already past are skipped by the loop below.
+        let offset = self.timezone.to_offset(instant);
+        let offset = instant
+            .checked_sub(jiff::SignedDuration::from_hours(24))
+            .map(|day_before| self.timezone.to_offset(day_before))
+            .map_or(offset, |before| before.min(offset));
+        let now = offset.to_datetime(instant);
         // Fires are whole minutes, so the first candidate is the minute after
         // the one `instant` falls in: a fire at exactly `instant` is not
         // strictly after it, and one later in the same minute does not exist.
-        let start = now
+        let mut start = now
             .date()
             .at(now.hour(), now.minute(), 0, 0)
-            .checked_add(jiff::SignedDuration::from_mins(1))
+            .checked_add(one_minute)
             .ok()?;
-        let fire = self.first_fire_from(start)?;
-        Offset::UTC.to_timestamp(fire).ok()
+        loop {
+            let fire = self.first_fire_from(start)?;
+            let at = self.timezone.to_ambiguous_timestamp(fire);
+            // A skipped time moves forward by the gap; a repeated one takes
+            // its first pass (see the module documentation).
+            let first = at.compatible().ok()?;
+            if first > instant {
+                return Some(first);
+            }
+            // Only inside a repeated hour, on its second pass: the first pass
+            // of this wall-clock time has gone by, the second has not.
+            let second = at.later().ok()?;
+            if second > instant {
+                return Some(second);
+            }
+            start = fire.checked_add(one_minute).ok()?;
+        }
     }
 
     /// The first civil minute `>= start` every field matches.
@@ -307,6 +353,21 @@ pub fn parse_cron(expr: &str) -> Result<Schedule, ReamError> {
         days_of_month: parse(&DAY_OF_MONTH, day_of_month)?,
         months: parse(&MONTH, month)?,
         days_of_week: parse(&DAY_OF_WEEK, day_of_week)?,
+        timezone: TimeZone::UTC,
+    })
+}
+
+/// Look up an IANA time zone (`Europe/Paris`, `America/New_York`, `UTC`).
+///
+/// The names come from the system's zoneinfo when it has one, so a host that
+/// updates tzdata gets new rules without a rebuild, and from the copy bundled
+/// in the binary otherwise (Windows, distroless and other images without
+/// tzdata).
+pub fn parse_timezone(name: &str) -> Result<TimeZone, ReamError> {
+    jiff::tz::db().get(name).map_err(|_| {
+        ReamError::new("INVALID_TIMEZONE", format!("Unknown time zone '{name}'"))
+            .with_hint("Use an IANA time zone name, such as Europe/Paris or America/New_York")
+            .with_context("timezone", name)
     })
 }
 
@@ -454,6 +515,96 @@ mod tests {
 
     fn day(ts: Timestamp) -> String {
         ts.strftime("%Y-%m-%d %A").to_string()
+    }
+
+    fn paris(expr: &str) -> Schedule {
+        parse_cron(expr)
+            .expect("should parse")
+            .in_timezone(parse_timezone("Europe/Paris").expect("known zone"))
+    }
+
+    fn fires(schedule: &Schedule, after: &str, count: usize) -> Vec<String> {
+        let mut instant = at(after);
+        let mut out = Vec::new();
+        for _ in 0..count {
+            let Some(next) = schedule.next_after(instant) else {
+                break;
+            };
+            out.push(next.to_string());
+            instant = next;
+        }
+        out
+    }
+
+    #[test]
+    fn a_timezone_keeps_the_wall_clock_time_across_daylight_saving() {
+        let schedule = paris("0 9 * * *");
+        // 09:00 Paris is 08:00 UTC in winter and 07:00 UTC in summer.
+        assert_eq!(
+            fires(&schedule, "2026-12-16T12:00:00Z", 1),
+            ["2026-12-17T08:00:00Z"]
+        );
+        assert_eq!(
+            fires(&schedule, "2026-07-01T12:00:00Z", 1),
+            ["2026-07-02T07:00:00Z"]
+        );
+        assert_eq!(
+            fires(&schedule, "2026-03-28T12:00:00Z", 2),
+            ["2026-03-29T07:00:00Z", "2026-03-30T07:00:00Z"],
+        );
+    }
+
+    #[test]
+    fn a_time_skipped_by_daylight_saving_fires_once_after_the_gap() {
+        // 2026-03-29: Paris goes from 02:00 CET to 03:00 CEST at 01:00 UTC.
+        // 02:30 does not exist that day; it fires at 03:30 CEST.
+        assert_eq!(
+            fires(&paris("30 2 * * *"), "2026-03-28T23:00:00Z", 2),
+            ["2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"],
+        );
+        assert_eq!(
+            fires(&paris("*/15 * * * *"), "2026-03-29T00:40:00Z", 3),
+            [
+                "2026-03-29T00:45:00Z",
+                "2026-03-29T01:00:00Z",
+                "2026-03-29T01:15:00Z"
+            ],
+        );
+        // Asked at 03:10 CEST, after the gap began but before the shifted
+        // fire: it is still ahead.
+        assert_eq!(
+            fires(&paris("30 2 * * *"), "2026-03-29T01:10:00Z", 1),
+            ["2026-03-29T01:30:00Z"],
+        );
+        // A day after the change, the offset is back to one value.
+        assert_eq!(
+            fires(&paris("30 2 * * *"), "2026-03-30T12:00:00Z", 1),
+            ["2026-03-31T00:30:00Z"],
+        );
+    }
+
+    #[test]
+    fn a_time_repeated_by_daylight_saving_fires_once() {
+        // 2026-10-25: Paris goes back from 03:00 CEST to 02:00 CET at 01:00
+        // UTC, so 02:30 happens at 00:30 and at 01:30 UTC.
+        assert_eq!(
+            fires(&paris("30 2 * * *"), "2026-10-24T22:00:00Z", 2),
+            ["2026-10-25T00:30:00Z", "2026-10-26T01:30:00Z"],
+        );
+        // Asked during the second pass, before 02:30 comes round again: the
+        // first pass is in the past, so the second is next.
+        assert_eq!(
+            fires(&paris("30 2 * * *"), "2026-10-25T01:10:00Z", 1),
+            ["2026-10-25T01:30:00Z"],
+        );
+    }
+
+    #[test]
+    fn an_unknown_timezone_is_refused() {
+        let error = parse_timezone("Mars/Olympus_Mons").expect_err("unknown zone");
+        assert_eq!(error.code, "INVALID_TIMEZONE");
+        assert!(parse_timezone("").is_err());
+        assert!(parse_timezone("UTC").is_ok());
     }
 
     #[test]

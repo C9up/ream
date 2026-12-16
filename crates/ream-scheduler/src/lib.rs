@@ -15,7 +15,7 @@ pub mod parser;
 pub mod registry;
 mod ticker;
 
-pub use parser::{parse_cron, Schedule};
+pub use parser::{parse_cron, parse_timezone, Schedule};
 pub use registry::{ObservabilityHook, TaskInvoker, TaskPayload};
 
 use jiff::Timestamp;
@@ -28,18 +28,15 @@ use ticker::Ticker;
 ///
 /// # Timezone
 ///
-/// All schedules are evaluated in **UTC**. The scheduler computes the
-/// next fire instant via `Timestamp::now()` and `Schedule::next_after`,
-/// which reads every field in UTC. A cron expression such as
-/// `"0 9 * * *"` fires at 09:00 UTC, not 09:00 local. Local-time conversion, if required, is
-/// the responsibility of the caller (typically the TypeScript surface
-/// in Story 28.2, which can translate a user-declared local cron to its
-/// UTC equivalent before calling `register`).
+/// Each task reads its cron fields in the IANA time zone it was registered
+/// with, UTC when it names none. `"0 9 * * *"` in `Europe/Paris` fires at
+/// 09:00 Paris time, summer and winter; see `parser` for the hours daylight
+/// saving skips or repeats.
 ///
 /// # Public API
 ///
 /// - `new()` — construct; does not start the ticker.
-/// - `register(name, cron_expr, invoker)` — add a task.
+/// - `register(name, cron_expr, timezone, invoker)` — add a task.
 /// - `unregister(name)` — remove a task (idempotent).
 /// - `next_run(name)` — inspect the next fire time.
 /// - `set_observability_hook(hook)` — install a panic hook.
@@ -62,9 +59,10 @@ impl RustScheduler {
 
     /// Register a task.
     ///
-    /// The cron expression is evaluated in UTC (see struct-level doc).
-    /// Fails with `DUPLICATE_TASK` if `name` already exists, or
-    /// `INVALID_CRON` if `cron_expr` is malformed.
+    /// The cron expression is read in `timezone`, an IANA name, or in UTC
+    /// when it is `None` (see struct-level doc). Fails with `DUPLICATE_TASK`
+    /// if `name` already exists, `INVALID_CRON` if `cron_expr` is malformed,
+    /// or `INVALID_TIMEZONE` if `timezone` names no known zone.
     ///
     /// Missed fires after a runtime stall are dropped, not replayed —
     /// the ticker advances `next_run` past `Timestamp::now()` at fire time.
@@ -73,10 +71,14 @@ impl RustScheduler {
         &self,
         name: impl Into<String>,
         cron_expr: &str,
+        timezone: Option<&str>,
         invoker: Arc<dyn TaskInvoker>,
     ) -> Result<(), ReamError> {
         let name = name.into();
-        let schedule = parser::parse_cron(cron_expr)?;
+        let mut schedule = parser::parse_cron(cron_expr)?;
+        if let Some(timezone) = timezone {
+            schedule = schedule.in_timezone(parser::parse_timezone(timezone)?);
+        }
         let task = RegisteredTask::new(name.clone(), schedule, invoker, Timestamp::now())?;
 
         let mut guard = self
@@ -202,7 +204,9 @@ mod tests {
         let invoker = Arc::new(CountingInvoker {
             count: Arc::clone(&counter),
         });
-        scheduler.register("job", "*/1 * * * *", invoker).unwrap();
+        scheduler
+            .register("job", "*/1 * * * *", None, invoker)
+            .unwrap();
         let next = scheduler.next_run("job").unwrap().expect("has next");
         assert!(next > Timestamp::now().as_millisecond());
     }
@@ -217,11 +221,12 @@ mod tests {
             .register(
                 "job",
                 "*/1 * * * *",
+                None,
                 Arc::clone(&invoker) as Arc<dyn TaskInvoker>,
             )
             .unwrap();
         let err = scheduler
-            .register("job", "*/1 * * * *", invoker as Arc<dyn TaskInvoker>)
+            .register("job", "*/1 * * * *", None, invoker as Arc<dyn TaskInvoker>)
             .unwrap_err();
         assert_eq!(err.code, "DUPLICATE_TASK");
     }
@@ -232,7 +237,9 @@ mod tests {
         let invoker = Arc::new(CountingInvoker {
             count: Arc::new(AtomicUsize::new(0)),
         });
-        scheduler.register("job", "*/1 * * * *", invoker).unwrap();
+        scheduler
+            .register("job", "*/1 * * * *", None, invoker)
+            .unwrap();
         scheduler.unregister("job").unwrap();
         assert_eq!(scheduler.next_run("job").unwrap(), None);
     }
@@ -250,9 +257,44 @@ mod tests {
             count: Arc::new(AtomicUsize::new(0)),
         });
         let err = scheduler
-            .register("bad", "not a cron", invoker)
+            .register("bad", "not a cron", None, invoker)
             .unwrap_err();
         assert_eq!(err.code, "INVALID_CRON");
+    }
+
+    #[test]
+    fn register_reads_the_fields_in_the_task_timezone() {
+        let scheduler = RustScheduler::new();
+        let invoker = || -> Arc<dyn TaskInvoker> {
+            Arc::new(CountingInvoker {
+                count: Arc::new(AtomicUsize::new(0)),
+            })
+        };
+        scheduler
+            .register("utc", "0 9 * * *", None, invoker())
+            .unwrap();
+        scheduler
+            .register("tokyo", "0 9 * * *", Some("Asia/Tokyo"), invoker())
+            .unwrap();
+        let utc = scheduler.next_run("utc").unwrap().expect("has next");
+        let tokyo = scheduler.next_run("tokyo").unwrap().expect("has next");
+        // Tokyo has no daylight saving: 09:00 there is always 00:00 UTC.
+        let tokyo_utc = Timestamp::from_millisecond(tokyo).unwrap();
+        assert_eq!(tokyo_utc.to_string()[11..], *"00:00:00Z");
+        assert_ne!(utc, tokyo);
+    }
+
+    #[test]
+    fn register_unknown_timezone_fails() {
+        let scheduler = RustScheduler::new();
+        let invoker = Arc::new(CountingInvoker {
+            count: Arc::new(AtomicUsize::new(0)),
+        });
+        let err = scheduler
+            .register("bad", "0 9 * * *", Some("Mars/Olympus_Mons"), invoker)
+            .unwrap_err();
+        assert_eq!(err.code, "INVALID_TIMEZONE");
+        assert_eq!(scheduler.next_run("bad").unwrap(), None);
     }
 
     // ---- ticker integration tests -----------------------------------
@@ -279,7 +321,9 @@ mod tests {
         let invoker = Arc::new(CountingInvoker {
             count: Arc::clone(&counter),
         });
-        scheduler.register("job", "*/1 * * * *", invoker).unwrap();
+        scheduler
+            .register("job", "*/1 * * * *", None, invoker)
+            .unwrap();
 
         let runtime = build_runtime();
         scheduler.start(&runtime).unwrap();

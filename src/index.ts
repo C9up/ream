@@ -410,6 +410,7 @@ export type {
   ScheduleTaskSkippedEvent,
   ScheduleTaskStartedEvent,
   TaskInfo,
+  TaskOptions,
   TaskStats,
 } from './scheduler/index.js'
 export {
