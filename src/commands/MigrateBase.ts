@@ -33,18 +33,22 @@ export abstract class MigrateBase extends BaseCommand {
   protected abstract migrateSource(source: RegisteredMigrationSource): Promise<void>
 
   /**
-   * Whether the run may go ahead, asked once before the first store is
-   * touched. Read-only commands keep this default; the ones that change a
-   * schema answer with {@link MigrateBase.productionConsent}.
+   * The stores to drive, in order, or `undefined` to stop - having said why.
+   * Decided once, before the first store is touched. Read-only commands keep
+   * this default; the ones that change a schema also ask
+   * {@link MigrateBase.productionConsent}.
    */
-  protected async mayRun(): Promise<boolean> {
-    return true
+  protected async plan(
+    sources: readonly RegisteredMigrationSource[],
+  ): Promise<readonly RegisteredMigrationSource[] | undefined> {
+    return sources
   }
 
   async run(): Promise<void> {
-    const sources = await this.#resolveSources()
+    const resolved = await this.#resolveSources()
+    if (resolved === undefined) return
+    const sources = await this.plan(resolved)
     if (sources === undefined) return
-    if (!(await this.mayRun())) return
 
     for (const source of sources) {
       await this.migrateSource(source)

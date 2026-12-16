@@ -13,8 +13,10 @@ export default class Migrate extends MigrateBase {
   @flags.boolean({ description: 'Explicitly force to run migrations in production' })
   declare force?: boolean
 
-  protected override async mayRun(): Promise<boolean> {
-    return this.productionConsent(this.force)
+  protected override async plan(
+    sources: readonly RegisteredMigrationSource[],
+  ): Promise<readonly RegisteredMigrationSource[] | undefined> {
+    return (await this.productionConsent(this.force)) ? sources : undefined
   }
 
   protected async migrateSource(source: RegisteredMigrationSource): Promise<void> {

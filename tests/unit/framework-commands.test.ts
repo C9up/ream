@@ -267,6 +267,60 @@ describe('ream > migrate commands', () => {
     expect(missed.output).toContain('Registered: atlas, eon')
   })
 
+  describe('migrate:rollback', () => {
+    it('undoes the stores in the reverse of their registration order', async () => {
+      const order: string[] = []
+      const rollback = (name: string) => async () => {
+        order.push(name)
+        return []
+      }
+      const application = registryWith([
+        source('atlas', { rollback: rollback('atlas') }),
+        source('eon', { rollback: rollback('eon') }),
+      ])
+
+      await runMigrate(application, ['migrate:rollback'])
+
+      expect(order).toEqual(['eon', 'atlas'])
+    })
+
+    it('passes --batch through to the store named by --only', async () => {
+      const rollback = vi.fn(async () => [])
+      const application = registryWith([source('atlas', { rollback }), source('eon', {})])
+
+      await runMigrate(application, ['migrate:rollback', '--only', 'atlas', '--batch', '0'])
+
+      expect(rollback).toHaveBeenCalledWith({ force: false, batch: 0 })
+    })
+
+    it('refuses --batch across several stores, whose batches are unrelated', async () => {
+      const rollback = vi.fn(async () => [])
+      const application = registryWith([source('atlas', { rollback }), source('eon', { rollback })])
+
+      const { output, exitCode } = await runMigrate(application, [
+        'migrate:rollback',
+        '--batch',
+        '2',
+      ])
+
+      expect(rollback).not.toHaveBeenCalled()
+      expect(exitCode).toBe(1)
+      expect(output).toContain('pick it with --only')
+    })
+
+    it('refuses a --batch that is not a non-negative integer', async () => {
+      const rollback = vi.fn(async () => [])
+      const { exitCode } = await runMigrate(registryWith([source('atlas', { rollback })]), [
+        'migrate:rollback',
+        '--batch',
+        '1.5',
+      ])
+
+      expect(rollback).not.toHaveBeenCalled()
+      expect(exitCode).toBe(1)
+    })
+  })
+
   it('prints applied and pending migrations with their batch', async () => {
     const application = registryWith([
       source('atlas', {
@@ -333,6 +387,44 @@ describe('ream > migrate commands', () => {
 
       expect(migrate).toHaveBeenCalledOnce()
       expect(exitCode).toBe(0)
+    })
+
+    it('rolls back under --force, and tells the runner the operator forced it', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      const rollback = vi.fn(async () => ['0001_users'])
+      const application = registryWith([source('atlas', { rollback })])
+
+      const { output } = await runMigrate(application, ['migrate:rollback', '--force'])
+
+      expect(rollback).toHaveBeenCalledWith({ force: true })
+      expect(output).toContain('[atlas] rolled back: 0001_users')
+    })
+
+    it('hands the runner the consent the operator gave at the prompt', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      const rollback = vi.fn(async () => [])
+      const prompt = new Prompt()
+      prompt.trap(CONSENT).accept()
+
+      await runMigrate(registryWith([source('atlas', { rollback })]), ['migrate:rollback'], prompt)
+
+      expect(rollback).toHaveBeenCalledWith({ force: true })
+    })
+
+    it('rolls back nothing when the operator refuses', async () => {
+      vi.stubEnv('NODE_ENV', 'production')
+      const rollback = vi.fn(async () => [])
+      const prompt = new Prompt()
+      prompt.trap(CONSENT).reject()
+
+      const { exitCode } = await runMigrate(
+        registryWith([source('atlas', { rollback })]),
+        ['migrate:rollback'],
+        prompt,
+      )
+
+      expect(rollback).not.toHaveBeenCalled()
+      expect(exitCode).toBe(1)
     })
 
     it('lets migrate:status look without asking', async () => {

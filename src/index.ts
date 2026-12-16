@@ -44,6 +44,7 @@ export type {
 } from './env/schema.js'
 export { MigrationRegistry } from './migrations/MigrationRegistry.js'
 export type {
+  MigrationRollbackOptions,
   MigrationRunnerContract,
   MigrationState,
   MigrationStatusNode,

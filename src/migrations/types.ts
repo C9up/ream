@@ -25,6 +25,25 @@ export interface MigrationStatusNode {
 }
 
 /**
+ * What `ream migrate:rollback` hands a runner (Lucid `migration:rollback`
+ * flags). A runner that has no batches or no production guard may ignore
+ * either.
+ */
+export interface MigrationRollbackOptions {
+  /**
+   * Roll back every migration applied AFTER this batch (`0` rolls back
+   * everything). Absent: the last batch only.
+   */
+  batch?: number
+  /**
+   * The operator consented to a rollback in production, by `--force` or by
+   * answering the prompt. A runner that refuses destructive runs in
+   * production lets this one through.
+   */
+  force?: boolean
+}
+
+/**
  * What a store's migration runner must provide.
  *
  * Only three methods are REQUIRED — the three `ream migrate`,
@@ -36,8 +55,8 @@ export interface MigrationStatusNode {
 export interface MigrationRunnerContract {
   /** Apply every pending migration. Resolves to the names applied, in order. */
   migrate(): Promise<string[]>
-  /** Undo the last batch. Resolves to the names rolled back. */
-  rollback(): Promise<string[]>
+  /** Undo the last batch, or down to `options.batch`. Resolves to the names rolled back. */
+  rollback(options?: MigrationRollbackOptions): Promise<string[]>
   /** Every known migration and whether it has run. */
   status(): Promise<MigrationStatusNode[]>
 
