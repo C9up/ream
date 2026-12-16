@@ -7,6 +7,10 @@
  * `invalidated`, kept the process, and kept serving the old code without a
  * word. Such a change has to restart the process instead.
  *
+ * The `hotHook` options that act on the same edges are tested here too:
+ * `ignore`, `throwWhenBoundariesAreNotDynamicallyImported`, and the warning for
+ * what the loader does not act on.
+ *
  * `@c9up/ream/hot` registers module hooks the moment it is imported, which a
  * test cannot undo, so it runs in a child process against a scratch project.
  */
@@ -62,10 +66,6 @@ describe('hot loader > a boundary imported statically', () => {
     root = mkdtempSync(join(tmpdir(), 'ream-hot-static-'))
     mkdirSync(join(root, 'app'))
     mkdirSync(join(root, 'bin'))
-    writeFileSync(
-      join(root, 'package.json'),
-      JSON.stringify({ type: 'module', hotHook: { boundaries: ['./app/*.js'] } }),
-    )
     writeFileSync(join(root, 'source-resolver.mjs'), SOURCE_RESOLVER)
     writeFileSync(join(root, 'app', 'Static.js'), 'export const value = 1\n')
     writeFileSync(join(root, 'app', 'Dynamic.js'), 'export const value = 1\n')
@@ -81,7 +81,11 @@ describe('hot loader > a boundary imported statically', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  function start(): Run {
+  function start(hotHook: Record<string, unknown> = {}): Run {
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ type: 'module', hotHook: { boundaries: ['./app/*.js'], ...hotHook } }),
+    )
     const child = spawn(
       process.execPath,
       ['--import', './source-resolver.mjs', '--import', HOT_ENTRY, 'bin/server.js'],
@@ -142,5 +146,40 @@ describe('hot loader > a boundary imported statically', () => {
 
     expect(run.output()).toContain('static=1 dynamic=2')
     expect(run.child.exitCode).toBeNull()
+  }, 15_000)
+
+  it('does nothing for a file hotHook.ignore names', async () => {
+    run = start({ ignore: ['./app/Dynamic.js'] })
+    await run.waitFor('ready')
+    read(run)
+    await run.waitFor('static=1 dynamic=1')
+
+    writeFileSync(join(root, 'app', 'Dynamic.js'), 'export const value = 2\n')
+    // Each file settles on its own timer, so the ignored change is handled
+    // first: the restart that follows is the witness that it was seen.
+    await new Promise((settled) => setTimeout(settled, 300))
+    writeFileSync(join(root, 'app', 'Static.js'), 'export const value = 2\n')
+
+    expect(await run.exited).toBe(75)
+    expect(run.output()).toContain('update app/Static.js')
+    expect(run.output()).not.toContain('app/Dynamic.js')
+  }, 15_000)
+
+  it('fails the import with throwWhenBoundariesAreNotDynamicallyImported', async () => {
+    run = start({ throwWhenBoundariesAreNotDynamicallyImported: true })
+
+    expect(await run.exited).not.toBe(0)
+    expect(run.output()).toContain('E_HOT_BOUNDARY_NOT_DYNAMIC')
+    expect(run.output()).toContain(
+      'The boundary app/Static.js is imported statically by bin/server.js ("../app/Static.js")',
+    )
+    expect(run.output()).not.toContain('ready')
+  }, 15_000)
+
+  it('says at boot what it does not act on', async () => {
+    run = start({ root: './bin/server.js' })
+    await run.waitFor('ready')
+
+    expect(run.output()).toContain('[ream] hot reload — hotHook.root is not used by ream')
   }, 15_000)
 })

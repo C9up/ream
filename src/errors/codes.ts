@@ -455,6 +455,16 @@ export const E_GRAPHQL_SERIALIZE_FAILED = createError<[string]>('%s', 'E_GRAPHQL
 /** A memory health check threshold is not a byte size, or not a percentage between 0 and 100. */
 export const E_HEALTH_INVALID_THRESHOLD = createError<[string]>('%s', 'E_HEALTH_INVALID_THRESHOLD')
 
+/**
+ * `hotHook.throwWhenBoundariesAreNotDynamicallyImported` is on and a module
+ * imports a boundary statically, so a change to it could never be swapped.
+ * Raised by the `@c9up/ream/hot` loader when the import resolves.
+ */
+export const E_HOT_BOUNDARY_NOT_DYNAMIC = createError<[string, string, string]>(
+  'The boundary %s is imported statically by %s ("%s"), so it cannot be swapped in place. Import it with import(), or turn hotHook.throwWhenBoundariesAreNotDynamicallyImported off to restart on its change instead.',
+  'E_HOT_BOUNDARY_NOT_DYNAMIC',
+)
+
 /** `HttpContext.getOrFail()` was called outside a request, or with ambient-context tracking turned off. Pass `ctx` explicitly. */
 export const E_HTTP_CONTEXT_NOT_FOUND = createError<[string]>('%s', 'E_HTTP_CONTEXT_NOT_FOUND')
 

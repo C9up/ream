@@ -15,30 +15,75 @@
  */
 
 export interface HotHookConfig {
-  root?: string
-  boundaries?: string[]
-  restart?: string[]
-  ignore?: string[]
-  throwWhenBoundariesAreNotDynamicallyImported?: boolean
+  /** Globs of the modules swapped in place when they change. */
+  boundaries: string[]
+  /** Globs of the files whose change always restarts the process. */
+  restart: string[]
+  /** Globs of the files whose change does nothing at all. */
+  ignore: string[]
+  /** Fail the import of a boundary that a module imports statically, instead of restarting on its change. */
+  throwWhenBoundariesAreNotDynamicallyImported: boolean
+  /** What the block holds that the loader does not act on, worded for the terminal. */
+  warnings: string[]
 }
 
-/** Read `hotHook` out of a parsed package.json, with no assumptions. */
+const LISTS = ['boundaries', 'restart', 'ignore'] as const
+const STRICT = 'throwWhenBoundariesAreNotDynamicallyImported'
+
+/**
+ * Read `hotHook` out of a parsed package.json, with no assumptions.
+ *
+ * Nothing is dropped in silence: an entry the loader cannot use comes back as
+ * a warning the loader prints at boot. That includes `root`, which hot-hook
+ * reads as the entry file at the top of its dependency tree. NAMED DEVIATION —
+ * this loader has no such tree to anchor: it sees every import as it resolves,
+ * a module nobody imports is a root by definition, and globs are relative to
+ * the directory of package.json. Taking `root` and doing nothing with it is
+ * what this used to do.
+ */
 export function readHotHookConfig(pkg: unknown): HotHookConfig {
-  if (typeof pkg !== 'object' || pkg === null) return {}
-  const raw = Reflect.get(pkg, 'hotHook')
-  if (typeof raw !== 'object' || raw === null) return {}
-  const stringArray = (key: string): string[] | undefined => {
-    const value = Reflect.get(raw, key)
-    if (!Array.isArray(value)) return undefined
-    return value.filter((entry): entry is string => typeof entry === 'string')
+  const config: HotHookConfig = {
+    boundaries: [],
+    restart: [],
+    ignore: [],
+    throwWhenBoundariesAreNotDynamicallyImported: false,
+    warnings: [],
   }
-  const root = Reflect.get(raw, 'root')
-  const strict = Reflect.get(raw, 'throwWhenBoundariesAreNotDynamicallyImported')
-  return {
-    root: typeof root === 'string' ? root : undefined,
-    boundaries: stringArray('boundaries'),
-    restart: stringArray('restart'),
-    ignore: stringArray('ignore'),
-    throwWhenBoundariesAreNotDynamicallyImported: typeof strict === 'boolean' ? strict : undefined,
+  if (typeof pkg !== 'object' || pkg === null) return config
+  const raw: unknown = Reflect.get(pkg, 'hotHook')
+  if (raw === undefined) return config
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    config.warnings.push('hotHook in package.json must be an object; it is ignored.')
+    return config
   }
+
+  for (const key of LISTS) {
+    const value: unknown = Reflect.get(raw, key)
+    if (value === undefined) continue
+    const entries = Array.isArray(value)
+      ? value.filter((entry): entry is string => typeof entry === 'string')
+      : []
+    if (!Array.isArray(value) || entries.length !== value.length) {
+      config.warnings.push(
+        `hotHook.${key} must be an array of strings; what is not a string is ignored.`,
+      )
+    }
+    config[key] = entries
+  }
+
+  const strict: unknown = Reflect.get(raw, STRICT)
+  if (typeof strict === 'boolean') config.throwWhenBoundariesAreNotDynamicallyImported = strict
+  else if (strict !== undefined)
+    config.warnings.push(`hotHook.${STRICT} must be true or false; it is ignored.`)
+
+  for (const key of Object.keys(raw)) {
+    if (key === 'root') {
+      config.warnings.push(
+        'hotHook.root is not used by ream: the entry is found from the import graph and globs are relative to package.json. Remove it.',
+      )
+    } else if (key !== STRICT && !LISTS.some((list) => list === key)) {
+      config.warnings.push(`hotHook.${key} is not an option ream knows; it is ignored.`)
+    }
+  }
+  return config
 }

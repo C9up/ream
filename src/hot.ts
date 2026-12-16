@@ -30,12 +30,13 @@ import { dirname, relative, resolve as resolvePath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { clearScreen, fullReloadNotice, invalidatedNotice } from './dev/fullReload.js'
 import { hotReloadHappened, markHotLoaderActive } from './dev/hmr.js'
-import { readHotHookConfig } from './dev/hotConfig.js'
+import { type HotHookConfig, readHotHookConfig } from './dev/hotConfig.js'
 import { globMatcher } from './dev/hotGlob.js'
 import { HotGraph } from './dev/hotGraph.js'
 import { watchProject } from './dev/hotWatcher.js'
 import { importsStatically } from './dev/staticImport.js'
 import { envFileNames } from './env/loadEnvFiles.js'
+import { E_HOT_BOUNDARY_NOT_DYNAMIC } from './errors/codes.js'
 
 /** Exit code meaning "restart me" — see `EXIT_RESTART` in the CLI's dev module. */
 const FULL_RELOAD_EXIT_CODE = 75
@@ -49,14 +50,17 @@ const WATCH_DIRS = ['app', 'bin', 'config', 'start', 'database', 'providers', 'c
 const packageJsonPath = resolvePath(process.cwd(), 'package.json')
 const root = dirname(packageJsonPath)
 
-let config = {}
+let config: HotHookConfig = readHotHookConfig(undefined)
 try {
   config = readHotHookConfig(JSON.parse(await readFile(packageJsonPath, 'utf8')))
 } catch {
   // No package.json, or unreadable: a project with no boundaries declared gets
   // a working server that restarts on change, which is the old behaviour.
 }
-const { boundaries = [], restart = [] } = config as { boundaries?: string[]; restart?: string[] }
+const { boundaries, restart, ignore, throwWhenBoundariesAreNotDynamicallyImported } = config
+// Said at boot, every time: an option that does nothing must not look like
+// one that works.
+for (const warning of config.warnings) sayNow(`[ream] hot reload — ${warning}`)
 
 // Env files are not modules: nothing imports one, so the graph never sees them
 // and an edit to `.env` did nothing at all — the values are read once, at boot.
@@ -120,6 +124,7 @@ function watchRootOf(pattern: string): string {
 
 const relativeToRoot = (file: string): string => relative(root, file).replace(/\\/g, '/')
 const matchesBoundary = globMatcher(boundaries)
+const matchesIgnore = globMatcher(ignore)
 const matchesRestartGlob = globMatcher([...restart, ...reloadPatterns])
 
 const graph = new HotGraph({
@@ -186,6 +191,15 @@ registerHooks({
       typeof context.parentURL === 'string' &&
       matchesBoundary(relativeToRoot(file)) &&
       importedStatically(context.parentURL, parentPath, specifier)
+    if (statically && throwWhenBoundariesAreNotDynamicallyImported && parentPath !== undefined) {
+      // hot-hook's option, kept: the application asked to be told at the
+      // import rather than find out from a restart on the first edit.
+      throw new E_HOT_BOUNDARY_NOT_DYNAMIC([
+        relativeToRoot(file),
+        relativeToRoot(parentPath),
+        specifier,
+      ])
+    }
     graph.link(file, parentPath, statically)
 
     const version = graph.version(file)
@@ -224,6 +238,9 @@ watchProject({
   // release: the first save swapped, the rest did nothing at all.
   onWarning: (message) => sayNow(`[ream] hot reload — ${message}`),
   onChange: (file) => {
+    // `hotHook.ignore`, as hot-hook reads it: a file it names is not watched,
+    // so its change neither swaps nor restarts anything.
+    if (matchesIgnore(relativeToRoot(file))) return
     const decision = graph.decide(file)
     // Silent, as upstream is: a file the running process never imported has
     // nothing to swap and nothing to restart for, and upstream's dev server
