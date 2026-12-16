@@ -81,6 +81,22 @@ describe('GraphQLEngine > resolver error messages', () => {
     }
   })
 
+  it('serves the playground by default only in development', async () => {
+    const get = async (engine: GraphQLEngine): Promise<number> => {
+      const raw: RawRequest = { method: 'GET', path: '/graphql', query: '', headers: {}, body: '' }
+      const ctx = new HttpContext('t', raw, {}, { pattern: '/graphql', middleware: [] })
+      await engine.handle(ctx)
+      return ctx.response.getStatus()
+    }
+    for (const env of [undefined, '', 'staging', 'production', 'test']) {
+      if (env === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV')
+      else process.env.NODE_ENV = env
+      expect(await get(makeEngine())).toBe(405)
+    }
+    process.env.NODE_ENV = 'development'
+    expect(await get(makeEngine())).toBe(200)
+  })
+
   it('keeps the message of a deliberate Exception and of an exposed error', async () => {
     process.env.NODE_ENV = 'production'
     const { body } = await query(makeEngine(), '{ forbidden exposed }')

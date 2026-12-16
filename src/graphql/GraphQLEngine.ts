@@ -261,7 +261,11 @@ export interface GraphQLConfig {
   schemaPath: string
   /** Endpoint path (default: /graphql). */
   path?: string
-  /** Enable playground/introspection in dev (default: true when NODE_ENV !== 'production'). */
+  /**
+   * Serve the playground page on a GET of the endpoint. Default: on only when
+   * `NODE_ENV` is `development`, like `debug`; anywhere else (production,
+   * staging, test, no `NODE_ENV` at all) only with `playground: true`.
+   */
   playground?: boolean
   /**
    * Reject a query string longer than this many characters BEFORE parsing —
@@ -425,7 +429,10 @@ export class GraphQLEngine {
     }
     this.#schemaSource = fs.readFileSync(config.schemaPath, 'utf8')
     this.path = config.path ?? '/graphql'
-    this.#playground = config.playground ?? currentNodeEnv() !== 'production'
+    // An allow-list, not "anything but production": an unset `NODE_ENV` (read
+    // as `unknown`) or a staging box is not a development one
+    // (`src/env/nodeEnv.ts`).
+    this.#playground = config.playground ?? currentNodeEnv() === 'development'
     this.#maxQueryBytes = config.maxQueryBytes ?? 100_000
     this.#maxDepth = config.maxDepth ?? 12
     this.#maxComplexity = config.maxComplexity ?? 1000
