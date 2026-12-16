@@ -6,6 +6,7 @@
  * - server.errorHandler(() => import('#exceptions/handler')) — custom exception handler
  */
 
+import { hotReloadCount } from '../dev/hmr.js'
 import {
   E_MIDDLEWARE_ENTRY,
   E_SERVER_GRPC_ALREADY_SET,
@@ -242,10 +243,18 @@ export function resolveMiddlewareEntry(entry: MiddlewareEntry): MiddlewareFuncti
   // Lazy import of a middleware class — cache the CLASS on first invocation,
   // then resolve the instance per request through the container (DI). The
   // container's own singleton bindings still cache instances where desired.
+  // `importedAt` is the hot-reload count the class was imported at: after a
+  // hot swap the cached class is the stale one, so it is imported again, as
+  // the kernel does for lazy controllers. In production the count stays 0.
   const lazyImport = entry
   let cachedClass: MiddlewareClassConstructor | undefined
+  let importedAt = 0
   return async (ctx: HttpContext, next: () => Promise<void>) => {
-    if (!cachedClass) {
+    if (!cachedClass || importedAt !== hotReloadCount()) {
+      // Dropped first, so a failing re-import does not leave the stale class
+      // in place for the next request.
+      cachedClass = undefined
+      const hotAt = hotReloadCount()
       const mod = await lazyImport()
       if (mod === null || typeof mod !== 'object' || !('default' in mod)) {
         // The zero-arity ambiguity, reported where it can be acted on: a bound
@@ -254,6 +263,7 @@ export function resolveMiddlewareEntry(entry: MiddlewareEntry): MiddlewareFuncti
         throw new E_MIDDLEWARE_ENTRY()
       }
       cachedClass = mod.default
+      importedAt = hotAt
     }
     const instance = ctx.containerResolver
       ? await ctx.containerResolver.make<MiddlewareClass>(cachedClass)
@@ -267,7 +277,8 @@ export function resolveMiddlewareEntry(entry: MiddlewareEntry): MiddlewareFuncti
  * (AdonisJS named-middleware factories). The returned function bakes `args` in
  * and forwards them to the class's `handle(ctx, next, args)`. A plain function
  * middleware ignores `args` (it has no third parameter). Class resolution +
- * caching mirror {@link resolveMiddlewareEntry} (imported once, instance via DI).
+ * caching mirror {@link resolveMiddlewareEntry} (imported once, again after a
+ * hot swap, instance via DI).
  */
 export function resolveParametrizedMiddlewareEntry(
   entry: MiddlewareEntry,
@@ -278,11 +289,15 @@ export function resolveParametrizedMiddlewareEntry(
 
   const lazyImport = entry
   let cachedClass: MiddlewareClassConstructor | undefined
+  let importedAt = 0
   return (args?: unknown): MiddlewareFunction => {
     return async (ctx: HttpContext, next: () => Promise<void>) => {
-      if (!cachedClass) {
+      if (!cachedClass || importedAt !== hotReloadCount()) {
+        cachedClass = undefined
+        const hotAt = hotReloadCount()
         const mod = await lazyImport()
         cachedClass = mod.default
+        importedAt = hotAt
       }
       const instance = ctx.containerResolver
         ? await ctx.containerResolver.make<MiddlewareClass>(cachedClass)
