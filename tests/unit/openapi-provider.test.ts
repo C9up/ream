@@ -96,6 +96,21 @@ describe('OpenApiProvider', () => {
     expect(route(await mount({ enabled: true }), '/api-docs')).toBeDefined()
   })
 
+  it.each([
+    ['staging', 'staging'],
+    ['an unset NODE_ENV', undefined],
+  ])('is off by default in %s, which is not known to be safe', async (_label, env) => {
+    if (env === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = env
+    expect(route(await mount(), '/api-docs')).toBeUndefined()
+    expect(route(await mount({ enabled: true }), '/api-docs')).toBeDefined()
+  })
+
+  it('is on by default under test as well as development', async () => {
+    process.env.NODE_ENV = 'test'
+    expect(route(await mount(), '/api-docs')).toBeDefined()
+  })
+
   it('stays off when disabled outside production', async () => {
     expect(route(await mount({ enabled: false }), '/api-docs')).toBeUndefined()
   })

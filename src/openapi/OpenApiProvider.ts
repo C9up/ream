@@ -9,7 +9,8 @@
  *
  * The document lists every route with its guards, the controller and method
  * behind it and the schema of its validated body: an inventory of the API.
- * So it is off in production unless `enabled: true` says otherwise, and it is
+ * So it is on by default only in development and test, and elsewhere only when
+ * `enabled: true` says so; and it is
  * served by routes rather than by a server middleware: the application's own
  * server middleware (an auth wall, CORS, a rate limiter) runs before it, and
  * `guards` / `middleware` protect it like any route.
@@ -29,10 +30,11 @@ import { OpenApiMiddleware } from './OpenApiMiddleware.js'
 
 export interface OpenApiDocsConfig {
   /**
-   * Serve the docs endpoints. Default: on, except in production
-   * (`NODE_ENV=production`), where the document is an inventory of the API
-   * the provider cannot know is public. Set `true` to serve it there too —
-   * behind `guards` or `middleware`.
+   * Serve the docs endpoints. Default: on only where `NODE_ENV` is
+   * `development` or `test`. Anywhere else - production, staging, or no
+   * `NODE_ENV` at all - the document is an inventory of the API the provider
+   * cannot know is public. Set `true` to serve it there too, behind `guards`
+   * or `middleware`.
    */
   enabled?: boolean
   /** Spec `info.title`. Default `'API'`. */
@@ -80,7 +82,7 @@ export class OpenApiProvider extends Provider {
    */
   override async start(): Promise<void> {
     const config = this.app.config.get<OpenApiDocsConfig>('openapi') ?? {}
-    if (!(config.enabled ?? currentNodeEnv() !== 'production')) return
+    if (!(config.enabled ?? servedByDefault())) return
     if (config.guards !== undefined && config.guards.length === 0) {
       throw new E_EMPTY_GATE_REQUIREMENT(['config/openapi.ts', 'guards: []'])
     }
@@ -117,6 +119,17 @@ export class OpenApiProvider extends Provider {
     await generator.hydrateSchemas((token) => this.app.container.make<unknown>(token))
     return generator
   }
+}
+
+/**
+ * An allow-list, not "anything but production": an unset or unexpected
+ * `NODE_ENV` (a staging box, a deploy that forgot it) is not the development
+ * one, and reading it as such would publish the API inventory there
+ * (`src/env/nodeEnv.ts`, the rule the profiler follows too).
+ */
+function servedByDefault(): boolean {
+  const env = currentNodeEnv()
+  return env === 'development' || env === 'test'
 }
 
 /** Apply the configured guards and middleware to one docs route. */
