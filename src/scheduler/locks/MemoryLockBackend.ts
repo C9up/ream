@@ -47,8 +47,24 @@ export class MemoryLockBackend implements LockBackend {
     return true
   }
 
+  /**
+   * Does not check who holds the lease: the contract passes only the name,
+   * so the schedulers sharing this map cannot be told apart. Renewal
+   * ({@link extend}) keeps a lease from expiring under a running task, which
+   * is what let a second holder in; a lease still lost (an event loop frozen
+   * past the TTL) can be freed here by the late holder's release.
+   */
   async release(name: string): Promise<void> {
     this.#locks.delete(name)
+  }
+
+  async extend(name: string, ttlMs: number): Promise<boolean> {
+    assertValidTtl(ttlMs)
+    const now = Date.now()
+    const existing = this.#locks.get(name)
+    if (existing === undefined || existing <= now) return false
+    this.#locks.set(name, now + ttlMs)
+    return true
   }
 
   /**

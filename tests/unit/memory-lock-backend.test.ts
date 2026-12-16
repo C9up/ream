@@ -23,6 +23,20 @@ describe('MemoryLockBackend', () => {
     expect(await backend.acquire('task-b', 1000)).toBe(true)
   })
 
+  it('extend pushes a held lease out, so it does not expire under a running task', async () => {
+    expect(await backend.acquire('task-a', 1000)).toBe(true)
+    backend.__setExpiryForTesting('task-a', Date.now() + 5)
+    expect(await backend.extend('task-a', 1000)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await backend.acquire('task-a', 1000)).toBe(false)
+  })
+
+  it('extend answers false for a lease that expired or was never taken', async () => {
+    backend.__setExpiryForTesting('task-a', Date.now() - 1)
+    expect(await backend.extend('task-a', 1000)).toBe(false)
+    expect(await backend.extend('task-b', 1000)).toBe(false)
+  })
+
   it('acquire returns true again once the TTL has elapsed', async () => {
     // Simulate an expired lock by forcing its expiry into the past.
     backend.__setExpiryForTesting('task-a', Date.now() - 1)

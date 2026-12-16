@@ -24,7 +24,9 @@ function buildNative(): NonNullable<SchedulerOptions['nativeModule']> {
  * Build a `Scheduler` with a fake native module and optional
  * lock backend. Mirrors the pattern from `scheduler-wrapper.test.ts`.
  */
-function build(opts: { lockBackend?: LockBackend } = {}) {
+function build(
+  opts: Pick<SchedulerOptions, 'lockBackend' | 'defaultLockTtlMs' | 'errorReporter'> = {},
+) {
   const registrations: Array<{
     name: string
     cronExpr: string
@@ -43,7 +45,7 @@ function build(opts: { lockBackend?: LockBackend } = {}) {
       }
     },
   } as unknown as NonNullable<SchedulerOptions['nativeModule']>
-  const scheduler = new Scheduler({ nativeModule: native, lockBackend: opts.lockBackend })
+  const scheduler = new Scheduler({ nativeModule: native, ...opts })
   return { scheduler, registrations }
 }
 
@@ -265,5 +267,150 @@ describe('Scheduler lock integration', () => {
     await stored?.({ taskName: 'ttl-test', scheduledForMs: 0 })
 
     expect(lockBackend.acquire).toHaveBeenCalledWith('ttl-test', 5_000)
+  })
+
+  it('constructor rejects a lockBackend whose extend is not a function', () => {
+    const lockBackend: LockBackend = { acquire: async () => true, release: async () => {} }
+    // A JavaScript caller, or a config read at runtime, is not held to the type.
+    Reflect.set(lockBackend, 'extend', 'soon')
+    expect(() => new Scheduler({ nativeModule: buildNative(), lockBackend })).toThrow(
+      expect.objectContaining({ code: 'E_SCHEDULE_INVALID_LOCK_BACKEND' }),
+    )
+  })
+})
+
+describe('Scheduler lock renewal', () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('keeps a task longer than the lease from starting on a second instance', async () => {
+    const lockBackend = new MemoryLockBackend()
+    const a = build({ lockBackend, defaultLockTtlMs: 50 })
+    const b = build({ lockBackend, defaultLockTtlMs: 50 })
+    let running = 0
+    let mostAtOnce = 0
+    let started = 0
+    const body = async () => {
+      started++
+      running++
+      mostAtOnce = Math.max(mostAtOnce, running)
+      await sleep(200)
+      running--
+    }
+    a.scheduler.register('long', '*/1 * * * *', body)
+    b.scheduler.register('long', '*/1 * * * *', body)
+
+    // Instance B's ticker fires twice the TTL after instance A's, while A's
+    // run is still going: a fixed lease would have expired by then.
+    const first = a.registrations[0]?.callback({ taskName: 'long', scheduledForMs: 0 })
+    await sleep(100)
+    await b.registrations[0]?.callback({ taskName: 'long', scheduledForMs: 0 })
+    await first
+
+    expect(started).toBe(1)
+    expect(mostAtOnce).toBe(1)
+  })
+
+  it('renews every half TTL while the task runs, and stops once it returns', async () => {
+    vi.useFakeTimers()
+    try {
+      const extend = vi.fn(async () => true)
+      const lockBackend: LockBackend = {
+        acquire: async () => true,
+        release: async () => {},
+        extend,
+      }
+      const { scheduler, registrations } = build({ lockBackend, defaultLockTtlMs: 1_000 })
+      let finish: () => void = () => {}
+      scheduler.register(
+        'beat',
+        '*/1 * * * *',
+        () => new Promise<void>((resolve) => (finish = resolve)),
+      )
+
+      const run = registrations[0]?.callback({ taskName: 'beat', scheduledForMs: 0 })
+      await vi.advanceTimersByTimeAsync(1_600)
+      expect(extend).toHaveBeenCalledTimes(3)
+      expect(extend).toHaveBeenCalledWith('beat', 1_000)
+
+      finish()
+      await run
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(extend).toHaveBeenCalledTimes(3)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports E_SCHEDULE_LOCK_LOST once when the lease is gone, and stops renewing', async () => {
+    vi.useFakeTimers()
+    try {
+      const extend = vi.fn(async () => false)
+      const lockBackend: LockBackend = {
+        acquire: async () => true,
+        release: async () => {},
+        extend,
+      }
+      const errorReporter = vi.fn()
+      const { scheduler, registrations } = build({
+        lockBackend,
+        defaultLockTtlMs: 1_000,
+        errorReporter,
+      })
+      let finish: () => void = () => {}
+      scheduler.register(
+        'lost',
+        '*/1 * * * *',
+        () => new Promise<void>((resolve) => (finish = resolve)),
+      )
+
+      const run = registrations[0]?.callback({ taskName: 'lost', scheduledForMs: 0 })
+      await vi.advanceTimersByTimeAsync(3_000)
+      finish()
+      await run
+
+      expect(extend).toHaveBeenCalledTimes(1)
+      expect(errorReporter).toHaveBeenCalledTimes(1)
+      expect(errorReporter).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'E_SCHEDULE_LOCK_LOST' }),
+        expect.objectContaining({ taskName: 'lost' }),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries at the next beat when a renewal throws', async () => {
+    vi.useFakeTimers()
+    try {
+      const extend = vi.fn(async () => true).mockRejectedValueOnce(new Error('ECONNRESET'))
+      const lockBackend: LockBackend = {
+        acquire: async () => true,
+        release: async () => {},
+        extend,
+      }
+      const errorReporter = vi.fn()
+      const { scheduler, registrations } = build({
+        lockBackend,
+        defaultLockTtlMs: 1_000,
+        errorReporter,
+      })
+      let finish: () => void = () => {}
+      scheduler.register(
+        'flaky',
+        '*/1 * * * *',
+        () => new Promise<void>((resolve) => (finish = resolve)),
+      )
+
+      const run = registrations[0]?.callback({ taskName: 'flaky', scheduledForMs: 0 })
+      await vi.advanceTimersByTimeAsync(1_100)
+      finish()
+      await run
+
+      expect(extend).toHaveBeenCalledTimes(2)
+      expect(errorReporter).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

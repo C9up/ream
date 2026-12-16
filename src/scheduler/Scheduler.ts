@@ -22,6 +22,7 @@ import {
   E_SCHEDULE_INVALID_LOCK_BACKEND,
   E_SCHEDULE_INVALID_LOCK_TTL,
   E_SCHEDULE_INVALID_TASK_NAME,
+  E_SCHEDULE_LOCK_LOST,
   E_SCHEDULE_TASK_TIMEOUT,
   E_SCHEDULE_TASK_UNKNOWN,
   E_SCHEDULER_CRON_NO_FIRE,
@@ -115,7 +116,10 @@ export interface SchedulerOptions {
   /**
    * Distributed-lock backend. When provided, every task invocation
    * is guarded by `acquire(name, defaultLockTtlMs)` / `release(name)`
-   * so horizontally-scaled deployments do not double-execute.
+   * so horizontally-scaled deployments do not double-execute. While the
+   * task runs the lease is renewed every `defaultLockTtlMs / 2` through the
+   * backend's `extend`; a backend without one holds a fixed lease, which
+   * must then outlast the longest task.
    * Defaults to `undefined` (no locking — single-instance semantics).
    */
   lockBackend?: LockBackend
@@ -225,7 +229,11 @@ export class Scheduler {
   constructor(options: SchedulerOptions = {}) {
     if (options.lockBackend !== undefined) {
       const be = options.lockBackend as Partial<LockBackend>
-      if (typeof be.acquire !== 'function' || typeof be.release !== 'function') {
+      if (
+        typeof be.acquire !== 'function' ||
+        typeof be.release !== 'function' ||
+        (be.extend !== undefined && typeof be.extend !== 'function')
+      ) {
         throw new E_SCHEDULE_INVALID_LOCK_BACKEND()
       }
     }
@@ -426,9 +434,12 @@ export class Scheduler {
           return
         }
       }
+      const stopRenewing =
+        lockBackend === null ? undefined : this.#renewLease(lockBackend, name, lockTtlMs)
       try {
         await this.#runOnce(name, callback, payload.scheduledForMs)
       } finally {
+        stopRenewing?.()
         if (lockBackend !== null) {
           try {
             await lockBackend.release(name)
@@ -444,6 +455,47 @@ export class Scheduler {
       throw translateNativeError(e)
     }
     this.#tasks.set(name, { cronExpr, callback })
+  }
+
+  /**
+   * Keep the lease on `name` while its task runs, renewing it every
+   * `ttlMs / 2`, and return the function that stops renewing.
+   *
+   * Without this the lease was fixed: a task that outlived `ttlMs` (60 s by
+   * default) was started again by another instance while the first run was
+   * still going. A backend without `extend` still holds a fixed lease.
+   *
+   * A renewal that throws (the store is briefly unreachable) is retried at
+   * the next beat - the lease still has half its TTL left. One that answers
+   * `false` means the lease is gone: `E_SCHEDULE_LOCK_LOST` goes to the
+   * error reporter once and renewing stops. The task itself keeps running;
+   * JavaScript cannot stop it.
+   */
+  #renewLease(lockBackend: LockBackend, name: string, ttlMs: number): (() => void) | undefined {
+    const extend = lockBackend.extend?.bind(lockBackend)
+    if (extend === undefined) return undefined
+    let renewing = false
+    const timer = setInterval(() => {
+      if (renewing) return
+      renewing = true
+      extend(name, ttlMs)
+        .then(
+          (held) => {
+            if (held) return
+            clearInterval(timer)
+            this.#report(new E_SCHEDULE_LOCK_LOST([name]), name)
+          },
+          () => {
+            // Retried at the next beat.
+          },
+        )
+        .finally(() => {
+          renewing = false
+        })
+    }, ttlMs / 2)
+    // The task keeps the process alive if it needs to; the beat must not.
+    timer.unref()
+    return () => clearInterval(timer)
   }
 
   /**

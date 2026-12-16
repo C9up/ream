@@ -13,7 +13,7 @@ function fakeRedis() {
   const store = new Map<string, { value: string; expiresAt: number }>()
   const calls: unknown[][] = []
   /** The scripts SCRIPT LOAD was given, by digest — as Redis keeps them. */
-  const scripts = new Set<string>()
+  const scripts = new Map<string, string>()
   const live = (key: string) => {
     const entry = store.get(key)
     if (entry === undefined) return undefined
@@ -37,14 +37,22 @@ function fakeRedis() {
     async script(subcommand, script) {
       calls.push(['script', subcommand])
       const sha = createHash('sha1').update(script).digest('hex')
-      scripts.add(sha)
+      scripts.set(sha, script)
       return sha
     },
     async evalsha(sha, _numKeys, ...args) {
-      if (!scripts.has(sha)) throw new Error('NOSCRIPT No matching script.')
-      const [key, token] = args.map(String)
+      const script = scripts.get(sha)
+      if (script === undefined) throw new Error('NOSCRIPT No matching script.')
+      const [key, token, ttl] = args.map(String)
+      const entry = key === undefined ? undefined : live(key)
+      if (script.includes('pexpire')) {
+        calls.push(['evalsha', key, token, ttl])
+        if (entry === undefined || entry.value !== token) return 0
+        entry.expiresAt = Date.now() + Number(ttl)
+        return 1
+      }
       calls.push(['evalsha', key, token])
-      if (key === undefined || live(key)?.value !== token) return 0
+      if (key === undefined || entry?.value !== token) return 0
       store.delete(key)
       return 1
     },
@@ -118,6 +126,44 @@ describe('RedisLockBackend', () => {
     await slow.release('invoices')
 
     expect(redis.store.has('ream:schedule:lock:invoices')).toBe(true)
+  })
+
+  it('renews its own lease with a compare-and-PEXPIRE', async () => {
+    const redis = fakeRedis()
+    const backend = new RedisLockBackend(redis)
+    await backend.acquire('invoices', 20)
+
+    expect(await backend.extend('invoices', 60_000)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    expect(await new RedisLockBackend(redis).acquire('invoices', 60_000)).toBe(false)
+    expect(redis.calls).toContainEqual([
+      'evalsha',
+      'ream:schedule:lock:invoices',
+      expect.any(String),
+      '60000',
+    ])
+  })
+
+  it('does not renew a lease another instance holds now', async () => {
+    const redis = fakeRedis()
+    const slow = new RedisLockBackend(redis)
+    const next = new RedisLockBackend(redis)
+    await slow.acquire('invoices', 20)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    await next.acquire('invoices', 30)
+
+    expect(await slow.extend('invoices', 60_000)).toBe(false)
+    const expiresAt = redis.store.get('ream:schedule:lock:invoices')?.expiresAt ?? 0
+    expect(expiresAt - Date.now()).toBeLessThanOrEqual(30)
+  })
+
+  it('does not renew a name it never acquired, nor touch Redis for it', async () => {
+    const redis = fakeRedis()
+    const backend = new RedisLockBackend(redis)
+
+    expect(await backend.extend('never-held', 60_000)).toBe(false)
+    expect(redis.calls).toHaveLength(0)
   })
 
   it('releases a name it never acquired without touching Redis', async () => {

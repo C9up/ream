@@ -715,9 +715,9 @@ export const E_SCHEDULE_INVALID_EVENT_SINK = createError(
   'E_SCHEDULE_INVALID_EVENT_SINK',
 )
 
-/** `lockBackend` does not implement `acquire(name, ttlMs)` and `release(name)`. */
+/** `lockBackend` does not implement `acquire(name, ttlMs)` and `release(name)`, or its `extend` is not a function. */
 export const E_SCHEDULE_INVALID_LOCK_BACKEND = createError(
-  'Scheduler options.lockBackend must implement acquire(name, ttlMs) and release(name)',
+  'Scheduler options.lockBackend must implement acquire(name, ttlMs) and release(name), and extend(name, ttlMs) when it has one',
   'E_SCHEDULE_INVALID_LOCK_BACKEND',
 )
 
@@ -772,6 +772,17 @@ export const E_SCHEDULE_SYMBOL_METHOD = Object.assign(
 export const E_SCHEDULE_TASK_TIMEOUT = createError<[string, string]>(
   "Task '%s' did not complete within %s ms (background execution continues)",
   'E_SCHEDULE_TASK_TIMEOUT',
+)
+
+/** A running task lost its distributed lock: another instance may run it at the same time. */
+export const E_SCHEDULE_LOCK_LOST = Object.assign(
+  createError<[string]>(
+    "Task '%s' lost its distributed lock while running; another instance may run it too",
+    'E_SCHEDULE_LOCK_LOST',
+  ),
+  {
+    help: 'The lease could not be renewed (the lock store was unreachable, or the lease expired before the renewal). Check the lock store, or raise defaultLockTtlMs.',
+  },
 )
 
 /** `runTaskNow()` named a task that is not registered. */

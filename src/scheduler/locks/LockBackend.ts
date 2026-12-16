@@ -40,6 +40,20 @@ export interface LockBackend {
    * TTL.
    */
   release(name: string): Promise<void>
+
+  /**
+   * Push the lease this instance holds on `name` to `ttlMs` from now.
+   * Answers `false` when the lease is no longer ours (it expired, or
+   * another instance holds the name now) - the scheduler then reports
+   * `E_SCHEDULE_LOCK_LOST` and stops renewing.
+   *
+   * The scheduler calls it every `ttlMs / 2` while a task runs, so a task
+   * longer than the TTL keeps its lock. Optional so an existing custom
+   * backend keeps working; without it the lease is fixed, and a task that
+   * outlives `ttlMs` can start again on another instance while the first
+   * run is still going.
+   */
+  extend?(name: string, ttlMs: number): Promise<boolean>
 }
 
 /**

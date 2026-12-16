@@ -24,7 +24,7 @@ import { assertValidTtl, type LockBackend } from './LockBackend.js'
 export interface LockRedisClient {
   /** `SET key value PX <ttl> NX` — answers null when the key already exists. */
   set(key: string, value: string, ...args: unknown[]): Promise<unknown>
-  /** `EVALSHA sha1 numKeys ...` — runs the compare-and-delete release. */
+  /** `EVALSHA sha1 numKeys ...` — runs the compare-and-delete release and the renewal. */
   evalsha(sha1: string, numKeys: number, ...args: unknown[]): Promise<unknown>
   /** `SCRIPT LOAD script` — when Redis answers NOSCRIPT to the above. */
   script(subcommand: 'LOAD', script: string): Promise<unknown>
@@ -62,6 +62,18 @@ end
 return 0
 `
 const RELEASE_SHA = createHash('sha1').update(RELEASE).digest('hex')
+
+/**
+ * Renew only a lease we still hold - the same compare as {@link RELEASE},
+ * so a renewal can never stretch another instance's lease.
+ */
+const EXTEND = `
+if redis.call('get', KEYS[1]) == ARGV[1] then
+  return redis.call('pexpire', KEYS[1], ARGV[2])
+end
+return 0
+`
+const EXTEND_SHA = createHash('sha1').update(EXTEND).digest('hex')
 
 function isNoScript(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith('NOSCRIPT')
@@ -128,16 +140,32 @@ export class RedisLockBackend implements LockBackend {
     const token = this.#tokens.get(name)
     if (token === undefined) return
     this.#tokens.delete(name)
+    await this.#script(RELEASE, RELEASE_SHA, this.#key(name), token)
+  }
+
+  /**
+   * Compare-and-PEXPIRE: answers `false` once the key holds another token
+   * or none - the lease is lost, and renewing it would take someone else's.
+   */
+  async extend(name: string, ttlMs: number): Promise<boolean> {
+    assertValidTtl(ttlMs)
+    const token = this.#tokens.get(name)
+    if (token === undefined) return false
+    const renewed = await this.#script(EXTEND, EXTEND_SHA, this.#key(name), token, Math.ceil(ttlMs))
+    return renewed === 1
+  }
+
+  /** Run a script by its digest, loading it once when Redis does not know it. */
+  async #script(script: string, sha: string, key: string, ...args: unknown[]): Promise<unknown> {
     const client = await this.#client()
-    const key = this.#key(name)
     try {
-      await client.evalsha(RELEASE_SHA, 1, key, token)
+      return await client.evalsha(sha, 1, key, ...args)
     } catch (error) {
       // Only "unknown script" is retried: it means the script did not run.
       // Any other error may have come after it ran.
       if (!isNoScript(error)) throw error
-      await client.script('LOAD', RELEASE)
-      await client.evalsha(RELEASE_SHA, 1, key, token)
+      await client.script('LOAD', script)
+      return client.evalsha(sha, 1, key, ...args)
     }
   }
 }
