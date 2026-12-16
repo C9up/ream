@@ -22,6 +22,7 @@
  */
 
 import { Exception } from '@c9up/flare'
+import type { Container } from '../container/Container.js'
 import { getServiceRegistry } from '../decorators/Service.js'
 import {
   E_SCHEDULE_ANONYMOUS_CLASS,
@@ -30,9 +31,11 @@ import {
   E_SCHEDULE_PROVIDER_ALREADY_REGISTERED,
   E_SCHEDULE_SYMBOL_METHOD,
 } from '../errors/codes.js'
+import type { ContextLogger } from '../http/HttpContext.js'
 import type { AppContext } from '../Provider.js'
 import { Provider } from '../Provider.js'
 import type { SchedulerConfig } from './config.js'
+import type { ErrorReporter } from './observability/ErrorReporter.js'
 import { getScheduleMetadata } from './Schedule.js'
 import { Scheduler, type SchedulerOptions } from './Scheduler.js'
 
@@ -56,7 +59,8 @@ export class ScheduleProvider extends Provider {
   constructor(app: AppContext, options: ScheduleProviderOptions = {}) {
     super(app)
     this.scheduler =
-      options.scheduler ?? new Scheduler(schedulerOptionsFrom(app.config.get('scheduler')))
+      options.scheduler ??
+      new Scheduler(schedulerOptionsFrom(app.config.get('scheduler'), app.container))
   }
 
   /**
@@ -209,15 +213,55 @@ export default ScheduleProvider
  * The lock is built here rather than in the config file because that file is
  * read before the application boots — a Redis connection named in it does not
  * exist yet, so the helpers hand back a factory and this calls it.
+ *
+ * A task's failure is always reported somewhere: to the config's reporter when
+ * it names one, otherwise to the application's logger. Without that default the
+ * scheduler caught the error and dropped it, so a nightly task could fail every
+ * night and leave no line in any log.
  */
-function schedulerOptionsFrom(config: SchedulerConfig | undefined): SchedulerOptions {
-  if (config === undefined) return {}
-  const options: SchedulerOptions = {}
+function schedulerOptionsFrom(
+  config: SchedulerConfig | undefined,
+  container: Container,
+): SchedulerOptions {
+  const options: SchedulerOptions = {
+    errorReporter: config?.errorReporter ?? logTaskFailure(container),
+  }
+  if (config === undefined) return options
   if (config.lock !== undefined) {
     options.lockBackend = typeof config.lock === 'function' ? config.lock() : config.lock
   }
   if (config.defaultLockTtlMs !== undefined) {
     options.defaultLockTtlMs = config.defaultLockTtlMs
   }
+  if (config.eventSink !== undefined) {
+    options.eventSink = config.eventSink
+  }
   return options
+}
+
+/**
+ * The default reporter: `logger.error`, as the AdonisJS scheduler's worker
+ * logs every task that throws. The logger is the `'logger'` binding, read when
+ * a task fails rather than when the provider is built — a logger provider
+ * registered later is still found. With none bound, or one that cannot be
+ * resolved, the failure goes to stderr instead of nowhere.
+ */
+function logTaskFailure(container: Container): ErrorReporter {
+  return async (error, { taskName }) => {
+    const message = `Scheduled task "${taskName}" failed`
+    const logger = container.has('logger')
+      ? await container.resolve<ContextLogger>('logger').catch(() => undefined)
+      : undefined
+    if (logger === undefined) {
+      console.error(`${message}:`, error)
+      return
+    }
+    logger.error(message, {
+      taskName,
+      err:
+        error instanceof Error
+          ? { name: error.name, message: error.message, stack: error.stack }
+          : { message: String(error) },
+    })
+  }
 }

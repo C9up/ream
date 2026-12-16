@@ -10,6 +10,8 @@
 
 import type { LockBackend } from './locks/LockBackend.js'
 import type { LockBackendFactory } from './locks/locks.js'
+import type { ErrorReporter } from './observability/ErrorReporter.js'
+import type { ScheduleEventSink } from './observability/ScheduleEventSink.js'
 
 export interface SchedulerConfig {
   /**
@@ -24,6 +26,18 @@ export interface SchedulerConfig {
   lock?: LockBackend | LockBackendFactory
   /** How long a lease is held before it expires on its own. Default 60 000. */
   defaultLockTtlMs?: number
+  /**
+   * Where a task's failure goes. Left out, it is written to the application's
+   * logger (the `'logger'` binding) at `error`, or to stderr when no logger is
+   * bound — as the AdonisJS scheduler's worker does with `logger.error`. Given,
+   * it REPLACES that: the reporter owns the failure.
+   */
+  errorReporter?: ErrorReporter
+  /**
+   * Where the `schedule.task.{started,completed,failed,skipped}` events go.
+   * Left out, none is emitted; `getStats()` counts either way.
+   */
+  eventSink?: ScheduleEventSink
 }
 
 export function defineConfig(config: SchedulerConfig): SchedulerConfig {

@@ -372,7 +372,9 @@ export class Scheduler {
    * are caught here so they never surface back to the Rust side; when
    * an `eventSink` / `errorReporter` is configured, failures are
    * emitted as `schedule.task.failed` events and forwarded to the
-   * reporter. Otherwise the error is dropped silently.
+   * reporter. A bare `Scheduler` with no reporter keeps only the stats;
+   * `ScheduleProvider` always wires one (the app's logger by default), so a
+   * task declared with `@Schedule` never fails silently.
    *
    * Event ordering guarantees: within a single tick, events are emitted
    * in the documented order (`started` → `completed` | `failed` |
