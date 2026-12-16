@@ -89,3 +89,21 @@ export function globMatcher(patterns: readonly string[]): (path: string) => bool
     return expressions.some((expression) => expression.test(normalised))
   }
 }
+
+/**
+ * The directory a glob lives under: everything before its first wildcard.
+ *
+ * `resources/lang/**\/*.json` is watched as `resources/lang`, and
+ * `./resources/pages/*.js` as `resources/pages` — never the whole of
+ * `resources/`, whose stylesheets, views and translations have nothing to do
+ * with the server. A pattern with no wildcard names a file, which is watched
+ * through its directory. A bare glob has no directory to narrow to and gives
+ * `''`: watching the project root instead would pull in `node_modules` and the
+ * build output.
+ */
+export function globRoot(pattern: string): string {
+  const segments = pattern.replace(/\\/g, '/').replace(/^\.\//, '').split('/')
+  const wildcard = segments.findIndex((segment) => /[*?{[]/.test(segment))
+  const fixed = wildcard === -1 ? segments.slice(0, -1) : segments.slice(0, wildcard)
+  return fixed.join('/')
+}

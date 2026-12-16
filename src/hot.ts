@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { clearScreen, fullReloadNotice, invalidatedNotice } from './dev/fullReload.js'
 import { hotReloadHappened, markHotLoaderActive } from './dev/hmr.js'
 import { type HotHookConfig, readHotHookConfig } from './dev/hotConfig.js'
-import { globMatcher } from './dev/hotGlob.js'
+import { globMatcher, globRoot } from './dev/hotGlob.js'
 import { HotGraph } from './dev/hotGraph.js'
 import { watchProject } from './dev/hotWatcher.js'
 import { importsStatically } from './dev/staticImport.js'
@@ -44,7 +44,10 @@ const FULL_RELOAD_EXIT_CODE = 75
 /** The query parameter that makes the loader fetch a module again. */
 const VERSION_PARAM = 'ream_hot'
 
-/** Directories a project keeps its own code in — the CLI watches the same list. */
+/**
+ * Directories a project keeps its own code in — the CLI watches the same list.
+ * The folders of the boundary globs are watched on top of them.
+ */
 const WATCH_DIRS = ['app', 'bin', 'config', 'start', 'database', 'providers', 'commands']
 
 const packageJsonPath = resolvePath(process.cwd(), 'package.json')
@@ -83,9 +86,10 @@ const restartFiles = new Set(
  * for translations: the entry exists so the file ships, and an edit does NOT
  * restart. NAMED DEVIATION — upstream still logs such a change, because its
  * watcher covers the whole project anyway. This one watches a fixed list of
- * directories on purpose (`resources/` belongs to the asset watcher, and a
- * stylesheet edit must not restart the server), so a `false` entry is simply
- * not watched. The observable behaviour is the same: nothing happens.
+ * directories plus the folders the boundaries and these entries name, on
+ * purpose (`resources/` belongs to the asset watcher, and a stylesheet edit
+ * must not restart the server), so a `false` entry is simply not watched. The
+ * observable behaviour is the same: nothing happens.
  */
 async function readReloadPatterns(): Promise<string[]> {
   try {
@@ -104,23 +108,6 @@ async function readReloadPatterns(): Promise<string[]> {
 }
 
 const reloadPatterns = await readReloadPatterns()
-
-/**
- * The directory a pattern lives under — everything before its first wildcard.
- *
- * `resources/lang/**\/*.json` is watched as `resources/lang`. Watching the
- * project root instead would pull in `node_modules` and the build output.
- */
-function watchRootOf(pattern: string): string {
-  const segments = pattern.replace(/^\.\//, '').split('/')
-  const fixed: string[] = []
-  for (const segment of segments) {
-    if (/[*?{[]/.test(segment)) break
-    fixed.push(segment)
-  }
-  // A pattern that is a bare glob has no directory to narrow to.
-  return fixed.slice(0, -1).join('/') || fixed.join('/')
-}
 
 const relativeToRoot = (file: string): string => relative(root, file).replace(/\\/g, '/')
 const matchesBoundary = globMatcher(boundaries)
@@ -229,10 +216,15 @@ watchProject({
   root,
   directories: [
     ...WATCH_DIRS,
-    // Whatever a `reloadServer: true` entry named, and nothing else: the
-    // directories above are the ones the graph can reason about.
-    ...reloadPatterns.map(watchRootOf).filter((dir) => dir !== ''),
-  ],
+    // The folder of each boundary glob: a boundary outside the directories
+    // above (aurora's `./resources/pages/*.js`) is otherwise never seen to
+    // change, and neither is anything it imports from a subfolder. Only that
+    // folder: a file in it the graph never imported (a stylesheet, a note)
+    // is ignored by `decide`.
+    ...boundaries.map(globRoot),
+    // Whatever a `reloadServer: true` entry named.
+    ...reloadPatterns.map(globRoot),
+  ].filter((dir) => dir !== ''),
   files: [...restartFiles].map((file) => relative(root, file)),
   // A watcher that quietly stops watching is how this went unnoticed for a
   // release: the first save swapped, the rest did nothing at all.

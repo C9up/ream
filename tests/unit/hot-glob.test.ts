@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { globMatcher, globToRegExp } from '../../src/dev/hotGlob.js'
+import { globMatcher, globRoot, globToRegExp } from '../../src/dev/hotGlob.js'
 
 /**
  * The boundary globs an application writes in its `package.json`.
@@ -91,5 +91,26 @@ describe('globToRegExp > brace alternatives', () => {
     const matches = globMatcher(['resources/**/*.{json,yaml}'])
     expect(matches('resources/lang/en.json')).toBe(true)
     expect(matches('resources/views/home.edge')).toBe(false)
+  })
+})
+
+/**
+ * The folder the loader watches for a glob. Too narrow and a change is never
+ * seen; too wide and `resources/pages` became the whole of `resources/`.
+ */
+describe('dev > the folder a glob is watched through', () => {
+  it('stops at the first wildcard, keeping the folder before it', () => {
+    expect(globRoot('./resources/pages/*.js')).toBe('resources/pages')
+    expect(globRoot('resources/lang/**/*.{json,yaml}')).toBe('resources/lang')
+    expect(globRoot('./app/modules/*/controllers/*.ts')).toBe('app/modules')
+  })
+
+  it('watches a file named without a wildcard through its folder', () => {
+    expect(globRoot('./config/routes.ts')).toBe('config')
+  })
+
+  it('gives nothing for a glob with no folder to narrow to', () => {
+    expect(globRoot('**/*.ts')).toBe('')
+    expect(globRoot('./*.js')).toBe('')
   })
 })
