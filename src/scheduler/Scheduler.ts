@@ -552,21 +552,25 @@ export class Scheduler {
     const runPromise = this.#runOnce(name, entry.callback, Date.now())
 
     // Optional timeout: whichever wins, runPromise stays running in
-    // the background — JS has no pre-emptive cancellation.
+    // the background — JS has no pre-emptive cancellation. The timer is
+    // cleared once the race settles: left armed, it would hold the
+    // process alive for up to `timeoutMs` after a task that finished.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutMs = options.timeoutMs
     const result =
-      options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
         ? await Promise.race([
             runPromise,
             new Promise<{ outcome: 'failed'; durationMs: number; error: Error }>((resolve) => {
-              setTimeout(() => {
+              timer = setTimeout(() => {
                 resolve({
                   outcome: 'failed',
-                  durationMs: options.timeoutMs ?? 0,
-                  error: new E_SCHEDULE_TASK_TIMEOUT([name, String(options.timeoutMs)]),
+                  durationMs: timeoutMs,
+                  error: new E_SCHEDULE_TASK_TIMEOUT([name, String(timeoutMs)]),
                 })
-              }, options.timeoutMs)
+              }, timeoutMs)
             }),
-          ])
+          ]).finally(() => clearTimeout(timer))
         : await runPromise
 
     if (result.outcome === 'already-running') {

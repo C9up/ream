@@ -164,6 +164,20 @@ describe('Scheduler.runTaskNow', () => {
     expect(result.error?.message).toContain('did not complete within 30')
   })
 
+  it('clears the timeoutMs timer once the task has finished', async () => {
+    vi.useFakeTimers()
+    try {
+      const scheduler = new Scheduler({ nativeModule: buildFakeNative() })
+      scheduler.register('fast', '*/1 * * * *', () => {})
+      const result = await scheduler.runTaskNow('fast', { timeoutMs: 600_000 })
+      expect(result.outcome).toBe('completed')
+      // A timer left armed holds a script open for ten minutes after its run.
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('invokes the captured wrapped closure — event payloads carry the synthetic scheduledForMs', async () => {
     const captured: ScheduleInvocation[] = []
     const scheduler = new Scheduler({ nativeModule: buildFakeNative() })
