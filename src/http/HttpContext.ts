@@ -342,9 +342,11 @@ export class HttpContext extends Macroable {
   auth: AuthState = { isAuthenticated: false }
 
   /**
-   * Request locale — the primary subtag of the first `Accept-Language` entry
-   * (e.g. `fr-CH,fr;q=0.9` → `fr`), defaulting to `en`. Middleware (or i18n)
-   * may override it; it's a plain mutable field.
+   * Request locale — the primary subtag of the client's preferred
+   * `Accept-Language` entry, by q-value (e.g. `fr-CH,fr;q=0.9` → `fr`,
+   * `en;q=0, fr` → `fr`), defaulting to `en`. A refused language (`q=0`), the
+   * `*` wildcard and a subtag that is not 2 to 8 letters are never picked.
+   * Middleware (or i18n) may override it; it's a plain mutable field.
    */
   locale = 'en'
 
@@ -467,7 +469,7 @@ export class HttpContext extends Macroable {
     // APP_KEY-backed encryption / signed-URL services + the base logger are
     // resolved asynchronously by HttpKernel and injected via the setters above
     // (the container is async now, so a constructor can't resolve them itself).
-    this.locale = parseAcceptLanguage(this.request.header('accept-language')) ?? 'en'
+    this.locale = preferredLocale(this.request.languages()) ?? 'en'
 
     // Wire redirect builder with request context. Built on every
     // `redirect()` call, so `ctx.session` is read then — the session
@@ -498,10 +500,17 @@ export class HttpContext extends Macroable {
   }
 }
 
-/** Primary subtag of the first Accept-Language entry: `fr-CH,fr;q=0.9` → `fr`. */
-function parseAcceptLanguage(header: string | undefined): string | undefined {
-  if (!header) return undefined
-  const first = header.split(',')[0]?.trim().split(';')[0]?.trim()
-  const primary = first?.split('-')[0]?.toLowerCase()
-  return primary || undefined
+/**
+ * Primary subtag of the best language the client accepts. `languages` is
+ * `Request.languages()`: highest q first, header order within a q, refusals
+ * (`q=0`) already left out. The wildcard is no locale, and a primary subtag
+ * that is not 2 to 8 letters (BCP 47) is skipped: the locale may end up in a
+ * file path or a cache key, so `../x` must not become one.
+ */
+function preferredLocale(languages: string[]): string | undefined {
+  for (const tag of languages) {
+    const primary = tag.split('-')[0]?.toLowerCase() ?? ''
+    if (/^[a-z]{2,8}$/.test(primary)) return primary
+  }
+  return undefined
 }
