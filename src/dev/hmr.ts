@@ -131,6 +131,25 @@ function notifyClients(): void {
   }
 }
 
+/** Set by `@c9up/ream/hot` once its module hooks are registered. */
+const LOADER = Symbol.for('ream.dev.hotLoader')
+
+/**
+ * Called by the hot entry when it starts. A well-known symbol on `globalThis`
+ * for the same reason as the counter: the entry is a different module graph.
+ */
+export function markHotLoaderActive(): void {
+  Reflect.set(globalThis, LOADER, true)
+}
+
+/**
+ * Whether `@c9up/ream/hot` runs in this process, i.e. whether something
+ * already watches the project and swaps or restarts on change.
+ */
+export function hotLoaderActive(): boolean {
+  return Reflect.get(globalThis, LOADER) === true
+}
+
 /** How many hot swaps this process has seen. */
 export function hotReloadCount(): number {
   return holder()[COUNTER] ?? 0

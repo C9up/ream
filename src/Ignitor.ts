@@ -20,7 +20,7 @@ import type { BodyParserConfig } from './bodyparser/BodyParserMiddleware.js'
 import type { Console } from './console/Console.js'
 import type { CommandLoader, Kernel as ConsoleKernelInstance } from './console/Kernel.js'
 import { type CommandClass, isCommandClass } from './console/types.js'
-import { hmrClientScript, hmrEndpoint } from './dev/hmr.js'
+import { hmrClientScript, hmrEndpoint, hotLoaderActive } from './dev/hmr.js'
 import { devHostGuard } from './dev/hostGuard.js'
 import { devServerUrl, inDevServer, printReadyBanner } from './dev/readyBanner.js'
 import { installShortcuts } from './dev/shortcuts.js'
@@ -1142,11 +1142,13 @@ export class Ignitor {
     // first file save and never restored them.
     //
     // Module-level reloading now happens OUTSIDE the Ignitor: `ream dev` loads
-    // `@c9up/ream/hot`, which registers hot-hook's loader and can invalidate
+    // `@c9up/ream/hot`, which registers its own module hooks and can invalidate
     // the ESM cache — the loader hook this comment used to ask for. What is
     // left here only surfaces an informational event for hosts that embed the
-    // Ignitor without a supervisor.
-    if (this.isDevMode()) {
+    // Ignitor without that loader. With the loader active it would watch the
+    // same directories a second time and claim a restart is required for an
+    // edit the loader just swapped in place, so it is not started.
+    if (this.isDevMode() && !hotLoaderActive()) {
       const watchDirs = this.#config.watchDirs ?? ['app', 'start']
       this.#hotReloadCleanup = startHotReload({
         watchDirs,

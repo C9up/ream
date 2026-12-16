@@ -29,7 +29,7 @@ import { registerHooks } from 'node:module'
 import { dirname, relative, resolve as resolvePath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { clearScreen, fullReloadNotice, invalidatedNotice } from './dev/fullReload.js'
-import { hotReloadHappened } from './dev/hmr.js'
+import { hotReloadHappened, markHotLoaderActive } from './dev/hmr.js'
 import { readHotHookConfig } from './dev/hotConfig.js'
 import { globMatcher } from './dev/hotGlob.js'
 import { HotGraph } from './dev/hotGraph.js'
@@ -162,6 +162,10 @@ registerHooks({
     return { ...result, url: resolved.href }
   },
 })
+
+// The Ignitor starts its own change watcher in development unless it learns
+// this one is in charge.
+markHotLoaderActive()
 
 /** Print a line that must survive the exit on the very next statement. */
 function sayNow(line: string): void {
