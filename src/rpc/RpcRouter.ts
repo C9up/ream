@@ -121,11 +121,16 @@ export class RpcMethodBuilder {
 }
 
 /**
- * A -32603 whose detail reaches the caller only outside production: an
+ * A -32603 whose detail reaches the caller only in development and test: an
  * internal failure's message is where hosts, credentials and queries end up.
+ * An allow-list, not "anything but production": an unset `NODE_ENV` (read as
+ * `unknown`) or a staging box is not a development one
+ * (`src/env/nodeEnv.ts`).
  */
 function internalError(detail: string, id: JsonRpcId) {
-  return rpcError(-32603, currentNodeEnv() !== 'production' ? detail : 'Internal error', id)
+  const env = currentNodeEnv()
+  const shown = env === 'development' || env === 'test'
+  return rpcError(-32603, shown ? detail : 'Internal error', id)
 }
 
 /**

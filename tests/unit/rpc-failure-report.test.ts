@@ -69,7 +69,8 @@ async function call(router: RpcRouter, body: string) {
 
 const previousEnv = process.env.NODE_ENV
 afterEach(() => {
-  process.env.NODE_ENV = previousEnv
+  if (previousEnv === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV')
+  else process.env.NODE_ENV = previousEnv
 })
 
 describe('RpcRouter > reporting an unexpected failure', () => {
@@ -120,6 +121,24 @@ describe('RpcRouter > reporting an unexpected failure', () => {
     const { lines } = await call(rpc, rpcCall('admin', 3))
 
     expect(lines.map((line) => line.level)).toEqual(['warn'])
+  })
+
+  it('masks the reply when NODE_ENV is unset or unrecognised, and shows it in development', async () => {
+    const rpc = new RpcRouter()
+    rpc.method('boom', async () => {
+      throw new Error('connect ECONNREFUSED db.internal:5432 user=app')
+    })
+    for (const env of [undefined, '', 'staging']) {
+      if (env === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV')
+      else process.env.NODE_ENV = env
+      const { payload } = await call(rpc, rpcCall('boom', 5))
+      expect(payload).toMatchObject({ error: { code: -32603, message: 'Internal error' } })
+    }
+    process.env.NODE_ENV = 'development'
+    const { payload } = await call(rpc, rpcCall('boom', 6))
+    expect(payload).toMatchObject({
+      error: { code: -32603, message: 'connect ECONNREFUSED db.internal:5432 user=app' },
+    })
   })
 
   it('logs a validator that throws', async () => {
