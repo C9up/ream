@@ -84,3 +84,42 @@ describe('Request.language — Accept-Language q-value negotiation', () => {
     expect(r.language(['fr', 'en'])).toBe('en')
   })
 })
+
+describe('a q=0 refusal next to a wildcard (RFC 9110 12.4.2, negotiator)', () => {
+  // Each offered value takes the q of the most specific entry naming it, so
+  // the wildcard cannot hand back the value the client refused.
+  it('language: `en;q=0, *` refuses en', () => {
+    expect(req({ 'accept-language': 'en;q=0, *' }).language(['en', 'fr'])).toBe('fr')
+  })
+
+  it('accepts: `text/html;q=0, */*` refuses html', () => {
+    expect(req({ accept: 'text/html;q=0, */*' }).accepts(['html', 'json'])).toBe('json')
+    expect(req({ accept: 'text/*;q=0, */*' }).accepts(['html', 'json'])).toBe('json')
+  })
+
+  it('encoding: `gzip;q=0, *` refuses gzip', () => {
+    expect(req({ 'accept-encoding': 'gzip;q=0, *' }).encoding(['gzip', 'identity'])).toBe(
+      'identity',
+    )
+  })
+
+  it('charset: `utf-8;q=0, *` refuses utf-8', () => {
+    expect(req({ 'accept-charset': 'utf-8;q=0, *' }).charset(['utf-8', 'iso-8859-1'])).toBe(
+      'iso-8859-1',
+    )
+  })
+
+  it('answers null when the only offer is the refused one', () => {
+    expect(req({ 'accept-language': 'en;q=0, *' }).language(['en'])).toBeNull()
+  })
+
+  it('lets a more specific entry raise a value above the wildcard', () => {
+    // `en-US` refused by its exact tag, `en` taken through its primary subtag.
+    const r = req({ 'accept-language': 'en-us;q=0, en;q=0.5, *;q=0.1' })
+    expect(r.language(['en-US', 'en-GB', 'de'])).toBe('en-GB')
+  })
+
+  it('keeps q=0 entries out of the lists of what the client accepts', () => {
+    expect(req({ 'accept-language': 'en;q=0, fr' }).languages()).toEqual(['fr'])
+  })
+})

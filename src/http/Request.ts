@@ -746,17 +746,7 @@ export class Request extends Macroable {
   #bestOf<T extends string>(header: string, offered: T[]): T | null {
     const raw = this.#raw.headers[header]
     if (!raw?.trim()) return offered[0] ?? null
-    const entries = parseAcceptHeader(raw)
-    if (entries.length === 0) return null
-    for (const bucket of bucketByQ(entries)) {
-      for (const value of offered) {
-        for (const entry of bucket) {
-          const candidate = entry.value.toLowerCase()
-          if (candidate === '*' || candidate === value.toLowerCase()) return value
-        }
-      }
-    }
-    return null
+    return pickOffered(parseAcceptHeader(raw), offered, tokenSpecificity)
   }
 
   /**
@@ -769,6 +759,7 @@ export class Request extends Macroable {
     const raw = this.#raw.headers[header]
     if (!raw) return []
     return parseAcceptHeader(raw)
+      .filter((entry) => entry.q > 0)
       .sort((a, b) => b.q - a.q || a.index - b.index)
       .map((entry) => entry.value)
   }
@@ -994,19 +985,7 @@ export class Request extends Macroable {
    */
   accepts<T extends string>(types: T[]): T | null {
     const header = this.#raw.headers.accept ?? '*/*'
-    const entries = parseAcceptHeader(header)
-    if (entries.length === 0) return null
-    // Group by q so the highest q always wins; within one q-bucket, server
-    // offer order is the tiebreaker (devs control that order intentionally).
-    const buckets = bucketByQ(entries)
-    for (const bucket of buckets) {
-      for (const type of types) {
-        for (const entry of bucket) {
-          if (acceptMatches(entry.value, type)) return type
-        }
-      }
-    }
-    return null
+    return pickOffered(parseAcceptHeader(header), types, mediaTypeSpecificity)
   }
 
   /**
@@ -1018,17 +997,7 @@ export class Request extends Macroable {
   language<T extends string>(langs: T[]): T | null {
     const header = this.#raw.headers['accept-language'] ?? ''
     if (!header.trim()) return langs[0] ?? null
-    const entries = parseAcceptHeader(header)
-    if (entries.length === 0) return null
-    const buckets = bucketByQ(entries)
-    for (const bucket of buckets) {
-      for (const lang of langs) {
-        for (const entry of bucket) {
-          if (languageMatches(entry.value, lang)) return lang
-        }
-      }
-    }
-    return null
+    return pickOffered(parseAcceptHeader(header), langs, languageSpecificity)
   }
 
   // ─── Internals ────────────────────────────────────────────
@@ -1272,8 +1241,12 @@ interface AcceptEntry {
 /**
  * Parse an Accept-style header (Accept, Accept-Language, Accept-Encoding…)
  * into entries sorted by descending q-value, with the client's original
- * order as a stable tiebreaker. Entries with `q=0` are dropped (RFC 7231:
- * "the value 0 means not acceptable"). A bare wildcard entry is preserved.
+ * order as a stable tiebreaker.
+ *
+ * Entries with `q=0` are KEPT: "the value 0 means not acceptable" (RFC 9110
+ * 12.4.2), and that refusal must still be there when a wildcard in the same
+ * header would otherwise accept the value - see {@link pickOffered}. Lists of
+ * what the client accepts filter them out.
  */
 function parseAcceptHeader(header: string): AcceptEntry[] {
   const entries: AcceptEntry[] = []
@@ -1292,8 +1265,7 @@ function parseAcceptHeader(header: string): AcceptEntry[] {
         if (Number.isFinite(parsed)) q = parsed
       }
     }
-    if (q <= 0) continue
-    entries.push({ value, q, index })
+    entries.push({ value, q: Math.max(q, 0), index })
     index += 1
   }
   entries.sort((a, b) => b.q - a.q || a.index - b.index)
@@ -1301,28 +1273,69 @@ function parseAcceptHeader(header: string): AcceptEntry[] {
 }
 
 /**
- * Match an Accept entry value (already lowercased) against an offered
- * type. Honours short aliases (`json` ↔ `application/json`, `html` ↔
- * `text/html`, `xml` ↔ any subtype containing `xml`) and the full
- * wildcard (matches anything). A `type/<wildcard>` entry matches any
- * subtype with the same primary type.
+ * The offered value the client prefers, or null when it accepts none.
+ *
+ * Each offered value takes the q of the MOST SPECIFIC entry that matches it,
+ * as negotiator (behind AdonisJS `accepts`) does: in `en;q=0, *`, `en` is
+ * refused even though `*` alone would take it. The highest q wins, and the
+ * server's offer order breaks a tie - devs control that order intentionally.
+ * A value whose q is 0 is never chosen.
+ *
+ * `specificity` answers null when the entry does not match the value, and a
+ * larger number the more precisely it names it (a wildcard is the least).
  */
-function acceptMatches(entry: string, offered: string): boolean {
-  if (entry === '*/*' || entry === '*') return true
+function pickOffered<T extends string>(
+  entries: AcceptEntry[],
+  offered: T[],
+  specificity: (entry: string, offered: string) => number | null,
+): T | null {
+  let best: T | null = null
+  let bestQ = 0
+  for (const value of offered) {
+    let match: { s: number; q: number } | undefined
+    for (const entry of entries) {
+      const s = specificity(entry.value, value)
+      if (s === null) continue
+      if (match === undefined || s > match.s || (s === match.s && entry.q > match.q)) {
+        match = { s, q: entry.q }
+      }
+    }
+    if (match !== undefined && match.q > bestQ) {
+      best = value
+      bestQ = match.q
+    }
+  }
+  return best
+}
+
+/**
+ * How precisely an Accept entry value (already lowercased) names an offered
+ * type, or null when it does not match. Honours short aliases (`json` ↔
+ * `application/json`, `html` ↔ `text/html`, `xml` ↔ any subtype containing
+ * `xml`). The full wildcard matches anything at the lowest specificity; a
+ * `type/<wildcard>` entry matches any subtype with the same primary type.
+ */
+function mediaTypeSpecificity(entry: string, offered: string): number | null {
+  if (entry === '*/*' || entry === '*') return 0
   const o = offered.trim().toLowerCase()
-  if (entry === o) return true
+  if (entry === o) return 2
   // Expand short aliases to their canonical media-type so the wildcard
   // and exact-match checks below see the full type.
   const expanded = expandAlias(o)
-  if (expanded && entry === expanded) return true
-  if (o === 'xml' && entry.includes('xml')) return true
+  if (expanded && entry === expanded) return 2
+  if (o === 'xml' && entry.includes('xml')) return 2
   // type/<wildcard> entry (e.g. `text/*` matches `text/html`).
   if (entry.endsWith('/*')) {
     const prefix = entry.slice(0, -1) // keep trailing slash
-    if (expanded?.startsWith(prefix)) return true
-    return o.startsWith(prefix)
+    if (expanded?.startsWith(prefix) || o.startsWith(prefix)) return 1
   }
-  return false
+  return null
+}
+
+/** A charset or encoding entry: the exact token, or the `*` wildcard. */
+function tokenSpecificity(entry: string, offered: string): number | null {
+  if (entry === offered.trim().toLowerCase()) return 1
+  return entry === '*' ? 0 : null
 }
 
 function expandAlias(short: string): string | null {
@@ -1334,36 +1347,18 @@ function expandAlias(short: string): string | null {
   return null
 }
 
-function bucketByQ<T extends { q: number }>(entries: T[]): T[][] {
-  const buckets: T[][] = []
-  let current: T[] = []
-  let lastQ = Number.POSITIVE_INFINITY
-  for (const entry of entries) {
-    if (entry.q !== lastQ) {
-      if (current.length > 0) buckets.push(current)
-      current = []
-      lastQ = entry.q
-    }
-    current.push(entry)
-  }
-  if (current.length > 0) buckets.push(current)
-  return buckets
-}
-
 /**
- * Language tag match. Returns true when the Accept-Language entry equals
- * the offered tag (case-insensitive), or when the entry's primary subtag
- * matches the offered tag (RFC 4647 basic filtering: `en` matches `en-US`
- * but not vice versa). Wildcard `*` matches anything.
+ * Language tag match, as a specificity: the exact tag (case-insensitive)
+ * beats a match on the primary subtag (`en` against `en-US`, either way),
+ * which beats the `*` wildcard. Null when the tags do not match.
  */
-function languageMatches(entry: string, offered: string): boolean {
-  if (entry === '*') return true
+function languageSpecificity(entry: string, offered: string): number | null {
+  if (entry === '*') return 0
   const o = offered.trim().toLowerCase()
-  if (entry === o) return true
-  if (entry.startsWith(`${o}-`)) return true
+  if (entry === o) return 2
   const primary = entry.split('-')[0]
-  if (primary && primary === o.split('-')[0]) return true
-  return false
+  if (primary && primary === o.split('-')[0]) return 1
+  return null
 }
 
 /**
