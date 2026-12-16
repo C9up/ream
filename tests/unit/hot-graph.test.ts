@@ -105,6 +105,45 @@ describe('dev > the hot graph', () => {
     expect(graph.decide('/b.ts').kind).toBe('swap')
   })
 
+  it('restarts for a boundary the entry imports statically', () => {
+    // A static import binds the module once, at link time. Swapping the file
+    // would print `invalidated` and keep serving the old code.
+    const graph = build()
+    graph.link('/bin/server.ts', undefined)
+    graph.link(boundary, '/bin/server.ts', true)
+
+    const decision = graph.decide(boundary)
+    expect(decision.kind).toBe('reload')
+    if (decision.kind === 'reload') expect(decision.reason).toBe('outside-boundaries')
+    expect(graph.version(boundary)).toBe(0)
+  })
+
+  it('swaps a boundary together with the boundary that imports it statically', () => {
+    // A `**` glob that also catches a service: the controller imports the
+    // service statically, so the controller has to be imported again too, and
+    // it can be, since routes import it dynamically.
+    const service = '/app/modules/auth/services/Tokens.ts'
+    const graph = build([boundary, service])
+    graph.link('/bin/server.ts', undefined)
+    graph.link('/start/routes.ts', '/bin/server.ts', true)
+    graph.link(boundary, '/start/routes.ts')
+    graph.link(service, boundary, true)
+
+    const decision = graph.decide(service)
+    expect(decision.kind).toBe('swap')
+    if (decision.kind === 'swap')
+      expect(new Set(decision.invalidated)).toEqual(new Set([service, boundary]))
+  })
+
+  it('keeps an importer static once it was seen importing statically', () => {
+    const graph = build()
+    graph.link('/bin/server.ts', undefined)
+    graph.link(boundary, '/bin/server.ts', true)
+    graph.link(boundary, '/bin/server.ts')
+
+    expect(graph.decide(boundary).kind).toBe('reload')
+  })
+
   it('does not record a module as importing itself', () => {
     const graph = build(['/a.ts'])
     graph.link('/a.ts', '/a.ts')

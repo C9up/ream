@@ -22,6 +22,12 @@
 interface Node {
   /** Modules that imported this one. The graph is walked upward, so this is the direction stored. */
   readonly importers: Set<string>
+  /**
+   * The importers among them that import it statically. Only matters for a
+   * boundary: a static import bound the old module at link time and never asks
+   * for it again, so a swap has to reach that importer too.
+   */
+  readonly staticImporters: Set<string>
   /** Bumped on invalidation; appended to the URL so the loader fetches the file again. */
   version: number
 }
@@ -48,16 +54,24 @@ export class HotGraph {
   #node(file: string): Node {
     let node = this.#nodes.get(file)
     if (node === undefined) {
-      node = { importers: new Set(), version: 0 }
+      node = { importers: new Set(), staticImporters: new Set(), version: 0 }
       this.#nodes.set(file, node)
     }
     return node
   }
 
-  /** Record that `importer` imported `file`. Called from the resolve hook. */
-  link(file: string, importer: string | undefined): void {
+  /**
+   * Record that `importer` imported `file`, statically or not. Called from the
+   * resolve hook.
+   *
+   * A static edge is never downgraded by a later dynamic one: the importer
+   * still holds the binding it linked, whatever else it imports later.
+   */
+  link(file: string, importer: string | undefined, statically = false): void {
     const node = this.#node(file)
-    if (importer !== undefined && importer !== file) node.importers.add(importer)
+    if (importer === undefined || importer === file) return
+    node.importers.add(importer)
+    if (statically) node.staticImporters.add(importer)
   }
 
   /** The version to hang off the URL, or 0 while the module has never been invalidated. */
@@ -74,10 +88,13 @@ export class HotGraph {
    * What to do about `file` having changed.
    *
    * Walks up from the changed file collecting what has to be re-imported, and
-   * stops at each boundary: a boundary is imported dynamically, so the next
-   * import of it re-resolves, and with it everything below that was collected
-   * on the way. A path that reaches a module nobody imports without crossing a
-   * boundary cannot be re-imported by anyone, and that is a full reload.
+   * stops at each boundary along its dynamic importers: the next `import()` of
+   * it re-resolves, and with it everything below that was collected on the
+   * way. A static importer of a boundary bound the old module once and will
+   * not ask again, so the walk goes on through it, as hot-hook does with a
+   * boundary that is not imported dynamically. A path that reaches a module
+   * nobody imports without crossing a boundary dynamically cannot be
+   * re-imported by anyone, and that is a full reload.
    *
    * Deciding before invalidating matters: a decision that turns out to be a
    * full reload must leave no version bumped behind, or a later swap would
@@ -93,10 +110,15 @@ export class HotGraph {
       const current = queue.pop()
       if (current === undefined || collected.has(current)) continue
       collected.add(current)
-      // A boundary is where the walk stops: whoever imports it does so
-      // dynamically and will ask for it again.
-      if (this.#isBoundary(current)) continue
-      const importers = this.#nodes.get(current)?.importers
+      const node = this.#nodes.get(current)
+      // A boundary is where the walk stops for whoever imports it dynamically:
+      // they will ask for it again. A static importer will not, so it is
+      // carried on.
+      if (this.#isBoundary(current)) {
+        for (const importer of node?.staticImporters ?? []) queue.push(importer)
+        continue
+      }
+      const importers = node?.importers
       if (importers === undefined || importers.size === 0) {
         return { kind: 'reload', file, reason: 'outside-boundaries' }
       }

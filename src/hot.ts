@@ -23,7 +23,7 @@
  * from the source.
  */
 
-import { existsSync, writeSync } from 'node:fs'
+import { existsSync, readFileSync, writeSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { dirname, relative, resolve as resolvePath } from 'node:path'
@@ -34,6 +34,7 @@ import { readHotHookConfig } from './dev/hotConfig.js'
 import { globMatcher } from './dev/hotGlob.js'
 import { HotGraph } from './dev/hotGraph.js'
 import { watchProject } from './dev/hotWatcher.js'
+import { importsStatically } from './dev/staticImport.js'
 import { envFileNames } from './env/loadEnvFiles.js'
 
 /** Exit code meaning "restart me" — see `EXIT_RESTART` in the CLI's dev module. */
@@ -127,6 +128,32 @@ const graph = new HotGraph({
 })
 
 /**
+ * Whether an importer imports a boundary statically, by the importer's URL
+ * and the specifier.
+ *
+ * The URL carries the importer's version, so an importer that was re-imported
+ * is read again, while the `import()` a route runs on every request reads its
+ * importer once. Only boundary edges are asked about: everywhere else the walk
+ * goes through every importer anyway.
+ */
+const staticEdges = new Map<string, boolean>()
+
+function importedStatically(importerUrl: string, importerPath: string, specifier: string): boolean {
+  const key = `${importerUrl}\0${specifier}`
+  let known = staticEdges.get(key)
+  if (known === undefined) {
+    try {
+      known = importsStatically(readFileSync(importerPath, 'utf8'), specifier)
+    } catch {
+      // Unreadable: left as dynamic, which is how every edge was read before.
+      known = false
+    }
+    staticEdges.set(key, known)
+  }
+  return known
+}
+
+/**
  * Track every edge the resolver reports, and hand back a versioned URL for a
  * module that has been invalidated.
  *
@@ -154,7 +181,12 @@ registerHooks({
     const resolved = new URL(result.url)
     resolved.searchParams.delete(VERSION_PARAM)
     const file = fileURLToPath(resolved)
-    graph.link(file, parentPath)
+    const statically =
+      parentPath !== undefined &&
+      typeof context.parentURL === 'string' &&
+      matchesBoundary(relativeToRoot(file)) &&
+      importedStatically(context.parentURL, parentPath, specifier)
+    graph.link(file, parentPath, statically)
 
     const version = graph.version(file)
     if (version === 0) return result

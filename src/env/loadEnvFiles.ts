@@ -9,7 +9,7 @@ import { normalizeNodeEnv } from './nodeEnv.js'
  * The `.env*` files that will be read, most-specific first.
  *
  * Exported because `@c9up/ream/hot` has to WATCH exactly this list: nothing
- * imports an env file, so hot-hook's dependency tree never sees one and an
+ * imports an env file, so the hot loader's import graph never sees one and an
  * edit to `.env` changed nothing at all. A second copy of the list in the
  * loader entry would drift from this one the first time the naming changes.
  *

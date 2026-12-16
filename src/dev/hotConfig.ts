@@ -2,10 +2,12 @@
  * Reading `hotHook` out of the application's package.json.
  *
  * The boundaries are the APPLICATION's to declare, as they are upstream: they
- * depend on a layout the framework does not own, and hot-hook requires every
- * file matching one to be dynamically imported — a glob that also catches a
- * statically imported service reports `shouldBeReloadable` and costs a FULL
- * reload, worse than the restart it replaced. `ream new` writes the block;
+ * depend on a layout the framework does not own. A boundary is swapped in
+ * place only for the modules that import it dynamically; one that a module
+ * imports statically is carried up to that importer (see `HotGraph.decide`),
+ * which ends in a full restart unless a dynamically imported boundary is
+ * found above it — so a glob that also catches a service the entry imports
+ * statically costs a restart, never stale code. `ream new` writes the block;
  * `ream doctor` reports its absence.
  *
  * Extracted from the loader entry so the parsing can be tested: that entry

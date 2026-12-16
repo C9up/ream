@@ -2,7 +2,8 @@
  * What the browser watches to know the server changed under it.
  *
  * Two things can happen while `ream dev` runs, and the page has no way to see
- * either: a module is swapped in the running process (hot-hook invalidated it),
+ * either: a module is swapped in the running process (the hot loader
+ * invalidated it),
  * or the process restarts. Both change what the server would render, and both
  * used to leave a stale page on screen until someone pressed reload.
  *
@@ -10,12 +11,11 @@
  * refresh the browser; that comes from its Vite integration, i.e. from the
  * asset pipeline. Ream has no such pipeline in the general case, so this lives
  * in the framework, and it is deliberately the smallest thing that works: a
- * token the page polls, not a socket. A socket would still need a reconnect
- * loop and a boot identity to survive the restart half, which is most of a
- * poller with more moving parts.
+ * token the server pushes over Server-Sent Events, which the browser's
+ * `EventSource` reconnects on its own after a restart (see `hmrEndpoint`).
  */
 
-/** Where the token is served, and what the injected script polls. */
+/** Where the token is streamed, and what the injected script listens to. */
 export const HMR_PATH = '/__ream/hmr'
 
 /**
@@ -24,7 +24,7 @@ export const HMR_PATH = '/__ream/hmr'
  */
 const BOOT_ID = `${process.pid}-${Date.now().toString(36)}`
 
-/** Bumped by `@c9up/ream/hot` every time hot-hook swaps a module. */
+/** Bumped by `@c9up/ream/hot` every time it swaps a module. */
 const COUNTER = Symbol.for('ream.dev.hotReloadCount')
 
 interface CounterHolder {
@@ -41,7 +41,7 @@ function holder(): CounterHolder {
   return globalThis as unknown as CounterHolder
 }
 
-/** Called by the hot entry when hot-hook reports a module was swapped. */
+/** Called by the hot entry when it swapped a module. */
 export function hotReloadHappened(): void {
   const store = holder()
   store[COUNTER] = (store[COUNTER] ?? 0) + 1

@@ -879,10 +879,10 @@ export class Ignitor {
   }
 
   async #phaseStart(): Promise<void> {
-    // What the injected reload script polls, mounted BEFORE the socket accepts
-    // anything. Registered in `ready()` it came up after the server was already
-    // serving, so a page loaded in that window polled a route that did not
-    // exist yet.
+    // What the injected reload script listens to, mounted BEFORE the socket
+    // accepts anything. Registered in `ready()` it came up after the server was
+    // already serving, so a page loaded in that window asked for a route that
+    // did not exist yet.
 
     // Providers start BEFORE the preload files, matching upstream's warm-up
     // order (`providers.start()` → `starting` hooks → preloads). A preload is
@@ -1525,7 +1525,7 @@ export class Ignitor {
    * What development appends to an HTML page: the reload client, and the
    * debug toolbar once a profile exists for the request.
    *
-   * Gated on the environment rather than on `hot-hook` being present: the
+   * Gated on the environment rather than on the hot loader being present: the
    * reload script is just as useful without it, since a restart is exactly
    * what it detects. In production this is `undefined` and the response is
    * untouched.

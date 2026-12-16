@@ -187,7 +187,7 @@ export function createHttpKernel(
   // wrapper chain when createHttpKernel ran more than once on one router).
   // `hotAt` is what makes hot reloading reach the router at all. A lazy
   // controller is promoted to a concrete one on first request and the whole
-  // pipeline is cached per route — so once hot-hook swapped a module, both
+  // pipeline is cached per route — so once the hot loader swapped a module, both
   // still pointed at the class from before, the process kept serving it, and
   // the swap looked like it had not happened. Remembering when an entry was
   // built lets a later swap throw it away.
@@ -446,7 +446,7 @@ export function createHttpKernel(
         if (cached !== undefined && cached.hotAt !== hotAt) {
           // A module was swapped since this was built. Drop the pipeline: the
           // controller was imported again above, so `import()` handed back
-          // what hot-hook just invalidated rather than the copy in the ESM
+          // what the hot loader just invalidated rather than the copy in the ESM
           // cache, and the pipeline is rebuilt around it.
           pipelineCache.delete(match.route)
           cached = undefined
