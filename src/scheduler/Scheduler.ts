@@ -496,19 +496,24 @@ export class Scheduler {
    * the next beat - the lease still has half its TTL left. One that answers
    * `false` means the lease is gone: `E_SCHEDULE_LOCK_LOST` goes to the
    * error reporter once and renewing stops. The task itself keeps running;
-   * JavaScript cannot stop it.
+   * JavaScript cannot stop it. An answer that arrives after the task
+   * returned is ignored: the lease was released on purpose.
    */
   #renewLease(lockBackend: LockBackend, name: string, ttlMs: number): (() => void) | undefined {
     const extend = lockBackend.extend?.bind(lockBackend)
     if (extend === undefined) return undefined
     let renewing = false
+    // Set once the task returned: a renewal still in flight then answers
+    // about a lease the scheduler is releasing (or already released), so a
+    // `false` from it is not a loss.
+    let stopped = false
     const timer = setInterval(() => {
       if (renewing) return
       renewing = true
       extend(name, ttlMs)
         .then(
           (held) => {
-            if (held) return
+            if (held || stopped) return
             clearInterval(timer)
             this.#report(new E_SCHEDULE_LOCK_LOST([name]), name)
           },
@@ -522,7 +527,10 @@ export class Scheduler {
     }, ttlMs / 2)
     // The task keeps the process alive if it needs to; the beat must not.
     timer.unref()
-    return () => clearInterval(timer)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
   }
 
   /**

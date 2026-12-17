@@ -380,6 +380,88 @@ describe('Scheduler lock renewal', () => {
     }
   })
 
+  it('ignores a renewal that answers after the task returned and released the lease', async () => {
+    vi.useFakeTimers()
+    try {
+      let answer: (held: boolean) => void = () => {}
+      const extend = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)))
+      const release = vi.fn(async () => {})
+      const lockBackend: LockBackend = { acquire: async () => true, release, extend }
+      const errorReporter = vi.fn()
+      const { scheduler, registrations } = build({
+        lockBackend,
+        defaultLockTtlMs: 1_000,
+        errorReporter,
+      })
+      let finish: () => void = () => {}
+      scheduler.register(
+        'late',
+        '*/1 * * * *',
+        () => new Promise<void>((resolve) => (finish = resolve)),
+      )
+
+      const run = registrations[0]?.callback({ taskName: 'late', scheduledForMs: 0 })
+      // The first renewal leaves at 500 ms and is still pending when the
+      // task returns and the lease is released.
+      await vi.advanceTimersByTimeAsync(600)
+      expect(extend).toHaveBeenCalledTimes(1)
+      finish()
+      await run
+      expect(release).toHaveBeenCalledTimes(1)
+
+      // The released lease is gone, so the late renewal answers false.
+      answer(false)
+      await vi.advanceTimersByTimeAsync(5_000)
+
+      expect(errorReporter).not.toHaveBeenCalled()
+      expect(extend).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a lease lost while the task still runs even when the renewal answers late', async () => {
+    vi.useFakeTimers()
+    try {
+      let answer: (held: boolean) => void = () => {}
+      const extend = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)))
+      const lockBackend: LockBackend = {
+        acquire: async () => true,
+        release: async () => {},
+        extend,
+      }
+      const errorReporter = vi.fn()
+      const { scheduler, registrations } = build({
+        lockBackend,
+        defaultLockTtlMs: 1_000,
+        errorReporter,
+      })
+      let finish: () => void = () => {}
+      scheduler.register(
+        'slow',
+        '*/1 * * * *',
+        () => new Promise<void>((resolve) => (finish = resolve)),
+      )
+
+      const run = registrations[0]?.callback({ taskName: 'slow', scheduledForMs: 0 })
+      // Two beats pass while the first renewal is pending: no second call.
+      await vi.advanceTimersByTimeAsync(1_600)
+      expect(extend).toHaveBeenCalledTimes(1)
+      answer(false)
+      await vi.advanceTimersByTimeAsync(0)
+      finish()
+      await run
+
+      expect(errorReporter).toHaveBeenCalledTimes(1)
+      expect(errorReporter).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'E_SCHEDULE_LOCK_LOST' }),
+        expect.objectContaining({ taskName: 'slow' }),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retries at the next beat when a renewal throws', async () => {
     vi.useFakeTimers()
     try {
