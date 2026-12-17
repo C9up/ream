@@ -4,6 +4,8 @@
 //!
 //! @implements FR23, FR52
 
+mod crypto;
+
 use napi::bindgen_prelude::{Function, Promise, Uint8Array, Unknown};
 use napi::threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunctionCallMode};
 use napi::JsValue;
@@ -1183,8 +1185,7 @@ pub fn constant_time_eq(a: String, b: String) -> napi::Result<bool> {
 #[napi]
 pub fn hmac_sign(data: String, secret: String) -> napi::Result<String> {
     catch_unwind_napi(|| {
-        warden_engine::crypto::hmac_sign(&data, secret.as_bytes())
-            .map_err(|e| coded("E_CRYPTO_FAILED", e))
+        crypto::hmac_sign(&data, secret.as_bytes()).map_err(|e| coded("E_CRYPTO_FAILED", e))
     })
 }
 
@@ -1196,27 +1197,20 @@ pub fn hmac_verify(data: String, signature: String, secret: String) -> napi::Res
         // `false`, as the Node fallback answers, never an error a caller
         // could mistake for a server fault. The engine's only other refusal,
         // a key HMAC cannot take, cannot happen: HMAC accepts any key length.
-        Ok(
-            warden_engine::crypto::hmac_verify(&data, &signature, secret.as_bytes())
-                .unwrap_or(false),
-        )
+        Ok(crypto::hmac_verify(&data, &signature, secret.as_bytes()).unwrap_or(false))
     })
 }
 
 /// Generate cryptographically secure random bytes as base64url.
 #[napi]
 pub fn random_bytes_base64(len: u32) -> napi::Result<String> {
-    catch_unwind_napi(|| {
-        warden_engine::crypto::random_bytes(len as usize).map_err(|e| coded("E_CRYPTO_FAILED", e))
-    })
+    catch_unwind_napi(|| Ok(crypto::random_bytes(len as usize)))
 }
 
 /// Generate cryptographically secure random bytes as hex.
 #[napi]
 pub fn random_hex(len: u32) -> napi::Result<String> {
-    catch_unwind_napi(|| {
-        warden_engine::crypto::random_hex(len as usize).map_err(|e| coded("E_CRYPTO_FAILED", e))
-    })
+    catch_unwind_napi(|| Ok(crypto::random_hex(len as usize)))
 }
 
 // ─── GraphQL bindings ──────────────────────────────────────

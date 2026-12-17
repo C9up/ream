@@ -421,12 +421,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
-name = "hex"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
-
-[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1074,13 +1068,17 @@ dependencies = [
 name = "ream-http-napi"
 version = "0.1.11"
 dependencies = [
+ "base64 0.23.1",
+ "hmac",
  "napi",
  "napi-build",
  "napi-derive",
+ "rand",
  "ream-graphql",
  "ream-http",
  "ream-napi-core",
  "serde_json",
+ "sha2",
  "tokio",
  "warden-engine",
 ]
@@ -1687,13 +1685,10 @@ dependencies = [
 [[package]]
 name = "warden-engine"
 version = "0.1.10"
-source = "git+https://github.com/C9up/warden?tag=v0.2.1#926259d686576c46e3b40bdea10495f19e7bbe85"
+source = "git+https://github.com/C9up/warden?tag=v0.2.9#2ef4a483eaf599aeabd513d334d851332756de8b"
 dependencies = [
  "base64 0.23.1",
- "hex",
  "hmac",
- "rand",
- "serde",
  "serde_json",
  "sha2",
  "subtle",

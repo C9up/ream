@@ -12,13 +12,17 @@ crate-type = ["cdylib"]
 [dependencies]
 ream-http = { path = "../ream-http" }
 ream-graphql = { path = "../ream-graphql" }
-# The crypto primitives ream's TypeScript calls (HMAC, random bytes,
-# constant-time compare) come from warden-engine. A git dependency (not a
+# The constant-time compare comes from warden-engine. A git dependency (not a
 # relative path) so this crate's NAPI build resolves in an isolated CI
 # checkout; consumers get prebuilt .node binaries, so it only matters at
 # ream's own native build time. For engine development, override it locally
 # with a gitignored .cargo/config.toml `[patch]` to the sibling path.
-warden-engine = { git = "https://github.com/C9up/warden", tag = "v0.2.1" }
+warden-engine = { git = "https://github.com/C9up/warden", tag = "v0.2.9" }
+# HMAC and random bytes (src/crypto.rs), formerly warden-engine's `crypto`.
+base64 = "0.23"
+hmac = "0.13"
+rand = "0.10"
+sha2 = "0.11"
 ream-napi-core = { path = "../ream-napi-core" }
 napi = { version = "3", default-features = false, features = ["napi8", "serde-json", "async"] }
 napi-derive = { version = "3", features = ["type-def"] }
