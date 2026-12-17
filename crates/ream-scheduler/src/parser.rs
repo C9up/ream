@@ -40,7 +40,9 @@
 //! exactly once:
 //!
 //! - a time skipped when clocks go forward (02:30 in Paris on the last Sunday
-//!   of March) fires as late as the gap is long, at 03:30;
+//!   of March) fires as late as the gap is long, at 03:30, and fires keep
+//!   their order in time: a real time just after the gap that comes before
+//!   the shifted one fires first;
 //! - a time repeated when clocks go back (02:30 on the last Sunday of October)
 //!   fires on its first pass only. A task that fires every few minutes
 //!   therefore pauses during the repeated hour.
@@ -51,7 +53,7 @@
 //! a day or run twice.
 
 use jiff::civil::{self, Date};
-use jiff::tz::TimeZone;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::Timestamp;
 use ream_napi_core::ReamError;
 
@@ -132,21 +134,65 @@ impl Schedule {
             .ok()?;
         loop {
             let fire = self.first_fire_from(start)?;
-            let at = self.timezone.to_ambiguous_timestamp(fire);
-            // A skipped time moves forward by the gap; a repeated one takes
-            // its first pass (see the module documentation).
-            let first = at.compatible().ok()?;
-            if first > instant {
-                return Some(first);
-            }
-            // Only inside a repeated hour, on its second pass: the first pass
-            // of this wall-clock time has gone by, the second has not.
-            let second = at.later().ok()?;
-            if second > instant {
-                return Some(second);
+            if let Some(found) = self.fire_after(fire, instant) {
+                return Some(self.earliest_across_gap(fire, found, instant));
             }
             start = fire.checked_add(one_minute).ok()?;
         }
+    }
+
+    /// The instant wall-clock `fire` fires at, if that is after `instant`.
+    fn fire_after(&self, fire: civil::DateTime, instant: Timestamp) -> Option<Timestamp> {
+        let at = self.timezone.to_ambiguous_timestamp(fire);
+        // A skipped time moves forward by the gap; a repeated one takes its
+        // first pass (see the module documentation).
+        let first = at.compatible().ok()?;
+        if first > instant {
+            return Some(first);
+        }
+        // Only inside a repeated hour, on its second pass: the first pass of
+        // this wall-clock time has gone by, the second has not.
+        let second = at.later().ok()?;
+        (second > instant).then_some(second)
+    }
+
+    /// The earliest fire after `instant`, given that `fire`, the first
+    /// wall-clock match, fires at `found`.
+    ///
+    /// Wall-clock order is fire order except when `fire` is skipped by a
+    /// gap: it then fires as late as the gap is long, and a later wall-clock
+    /// time that exists just after the gap can come first. On Lord Howe
+    /// Island clocks go from 02:00 to 02:30, so `15,30 2 * * *` fires 02:30
+    /// before the shifted 02:15 (02:45). Only matches before `fire` plus the
+    /// gap can beat `found`, so the search stops there.
+    fn earliest_across_gap(
+        &self,
+        fire: civil::DateTime,
+        found: Timestamp,
+        instant: Timestamp,
+    ) -> Timestamp {
+        let AmbiguousOffset::Gap { before, after } =
+            self.timezone.to_ambiguous_timestamp(fire).offset()
+        else {
+            return found;
+        };
+        let gap = jiff::SignedDuration::from_secs(i64::from(after.seconds() - before.seconds()));
+        let Ok(horizon) = fire.checked_add(gap) else {
+            return found;
+        };
+        let one_minute = jiff::SignedDuration::from_mins(1);
+        let mut earliest = found;
+        let mut next = fire.checked_add(one_minute).ok();
+        while let Some(candidate) = next.and_then(|start| self.first_fire_from(start)) {
+            if candidate >= horizon {
+                break;
+            }
+            if let Some(at) = self.fire_after(candidate, instant) {
+                earliest = earliest.min(at);
+            }
+            next = candidate.checked_add(one_minute).ok();
+        }
+        earliest
     }
 
     /// The first civil minute `>= start` every field matches.
@@ -580,6 +626,24 @@ mod tests {
         assert_eq!(
             fires(&paris("30 2 * * *"), "2026-03-30T12:00:00Z", 1),
             ["2026-03-31T00:30:00Z"],
+        );
+    }
+
+    #[test]
+    fn a_shifted_time_does_not_hide_a_real_time_after_the_gap() {
+        // 2026-10-04: Lord Howe goes from 02:00 +10:30 to 02:30 +11:00 at
+        // 15:30 UTC the day before. 02:15 is skipped and fires 30 minutes
+        // late, at 02:45 (15:45 UTC), after 02:30, which exists (15:30 UTC).
+        let schedule = parse_cron("15,30 2 * * *")
+            .expect("should parse")
+            .in_timezone(parse_timezone("Australia/Lord_Howe").expect("known zone"));
+        assert_eq!(
+            fires(&schedule, "2026-10-03T15:20:00Z", 3),
+            [
+                "2026-10-03T15:30:00Z",
+                "2026-10-03T15:45:00Z",
+                "2026-10-04T15:15:00Z"
+            ],
         );
     }
 
