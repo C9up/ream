@@ -117,13 +117,22 @@ impl Drop for Ticker {
 /// the lock, then invoke them. Keeping the lock scope tight avoids
 /// stalling registration during fan-out.
 ///
-/// `next_run` is advanced via `Schedule::next_after(now)` — missed
-/// fires are dropped (see module-level "Missed-fire semantics").
+/// `next_run` is advanced via `Schedule::next_after_run` — missed
+/// fires are dropped, and so is the second pass of a repeated local minute (see module-level "Missed-fire semantics").
 fn dispatch_due_tasks(
     registry: &Arc<Mutex<RegistryMap>>,
     hook: &Arc<RwLock<Option<Arc<dyn ObservabilityHook>>>>,
 ) {
-    let now = Timestamp::now();
+    dispatch_due_tasks_at(registry, hook, Timestamp::now());
+}
+
+/// `dispatch_due_tasks` with the clock passed in, so tests can replay a
+/// resume at a chosen instant.
+fn dispatch_due_tasks_at(
+    registry: &Arc<Mutex<RegistryMap>>,
+    hook: &Arc<RwLock<Option<Arc<dyn ObservabilityHook>>>>,
+    now: Timestamp,
+) {
     let mut due: Vec<(String, Arc<dyn crate::registry::TaskInvoker>, TaskPayload)> = Vec::new();
     let mut poisoned_recovered = false;
 
@@ -150,7 +159,7 @@ fn dispatch_due_tasks(
                 // 2100), park the task at
                 // `Timestamp::MAX` so it never re-fires instead of
                 // hot-looping on the past `next_run`.
-                match task.schedule.next_after(now) {
+                match task.schedule.next_after_run(task.next_run, now) {
                     Some(next) => task.next_run = next,
                     None => task.next_run = Timestamp::MAX,
                 }
@@ -198,6 +207,16 @@ pub(crate) fn __test_dispatch_due_tasks(
     hook: &Arc<RwLock<Option<Arc<dyn ObservabilityHook>>>>,
 ) {
     dispatch_due_tasks(registry, hook);
+}
+
+/// Test-only: dispatch as if the clock read `now`.
+#[cfg(test)]
+pub(crate) fn __test_dispatch_due_tasks_at(
+    registry: &Arc<Mutex<RegistryMap>>,
+    hook: &Arc<RwLock<Option<Arc<dyn ObservabilityHook>>>>,
+    now: Timestamp,
+) {
+    dispatch_due_tasks_at(registry, hook, now);
 }
 
 /// Best-effort extraction of a human-readable message from a panic

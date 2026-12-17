@@ -141,6 +141,27 @@ impl Schedule {
         }
     }
 
+    /// The next fire after a task that was due at `fired` has been run at
+    /// `now`: the first fire strictly after `now` that is not a second pass
+    /// of the wall-clock minute `fired` already ran.
+    ///
+    /// `next_after(now)` alone would hand back the second pass of a repeated
+    /// minute (02:59 at 00:59Z, then again at 01:59Z when clocks go back), so
+    /// a repeated time would run twice.
+    pub fn next_after_run(&self, fired: Timestamp, now: Timestamp) -> Option<Timestamp> {
+        let next = self.next_after(now)?;
+        if next > fired && self.local_minute(next) == self.local_minute(fired) {
+            return self.next_after(next);
+        }
+        Some(next)
+    }
+
+    /// The wall-clock minute `instant` falls in, in this schedule's zone.
+    fn local_minute(&self, instant: Timestamp) -> civil::DateTime {
+        let at = self.timezone.to_datetime(instant);
+        at.date().at(at.hour(), at.minute(), 0, 0)
+    }
+
     /// The instant wall-clock `fire` fires at, if that is after `instant`.
     fn fire_after(&self, fire: civil::DateTime, instant: Timestamp) -> Option<Timestamp> {
         let at = self.timezone.to_ambiguous_timestamp(fire);

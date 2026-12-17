@@ -428,6 +428,64 @@ mod tests {
         assert!(events[0].1.contains("intentional test panic"));
     }
 
+    /// Run one dispatch of a Paris `59 2 * * *` task registered at
+    /// `registered_at`, with the clock reading `resumed_at`. Returns how many
+    /// times it ran and its next due time.
+    fn paris_dispatch(registered_at: &str, resumed_at: &str) -> (usize, String, String) {
+        use crate::registry::{RegisteredTask, RegistryMap};
+
+        let registry: Arc<Mutex<RegistryMap>> = Arc::new(Mutex::new(RegistryMap::new()));
+        let hook: Arc<RwLock<Option<Arc<dyn ObservabilityHook>>>> = Arc::new(RwLock::new(None));
+        let counter = Arc::new(AtomicUsize::new(0));
+        let invoker: Arc<dyn TaskInvoker> = Arc::new(CountingInvoker {
+            count: Arc::clone(&counter),
+        });
+        let schedule = parser::parse_cron("59 2 * * *")
+            .unwrap()
+            .in_timezone(parser::parse_timezone("Europe/Paris").unwrap());
+        let task = RegisteredTask::new(
+            "daily".into(),
+            schedule,
+            invoker,
+            registered_at.parse().unwrap(),
+        )
+        .unwrap();
+        let due = task.next_run.to_string();
+        registry.lock().unwrap().insert("daily".into(), task);
+
+        crate::ticker::__test_dispatch_due_tasks_at(&registry, &hook, resumed_at.parse().unwrap());
+
+        let next = registry.lock().unwrap()["daily"].next_run.to_string();
+        (counter.load(Ordering::SeqCst), due, next)
+    }
+
+    #[test]
+    fn a_repeated_local_minute_runs_once_when_the_ticker_resumes_late() {
+        // 2026-10-25: Paris goes back at 01:00Z, so 02:59 happens at 00:59Z
+        // and again at 01:59Z. Due on its first pass; the next run is the
+        // next day, never the second pass.
+        for resumed_at in [
+            "2026-10-25T00:59:01Z", // on time
+            "2026-10-25T01:00:01Z", // resumed after the clocks went back
+            "2026-10-25T01:30:00Z", // resumed mid repeated hour
+        ] {
+            let (runs, due, next) = paris_dispatch("2026-10-25T00:58:00Z", resumed_at);
+            assert_eq!(due, "2026-10-25T00:59:00Z");
+            assert_eq!(runs, 1, "resumed at {resumed_at}");
+            assert_eq!(next, "2026-10-26T01:59:00Z", "resumed at {resumed_at}");
+        }
+    }
+
+    #[test]
+    fn a_task_registered_in_the_repeated_hour_keeps_the_second_pass() {
+        // Registered at 01:10Z, after the first 02:59 went by: the second
+        // pass (01:59Z) is its first run, then the next day's.
+        let (runs, due, next) = paris_dispatch("2026-10-25T01:10:00Z", "2026-10-25T01:59:01Z");
+        assert_eq!(due, "2026-10-25T01:59:00Z");
+        assert_eq!(runs, 1);
+        assert_eq!(next, "2026-10-26T01:59:00Z");
+    }
+
     /// Alternating-panic invoker — panics on odd ticks, counts on even
     /// ticks. Used to verify that fault isolation works tick-by-tick,
     /// not only for always-panicking tasks.
