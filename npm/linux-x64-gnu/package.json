@@ -1,6 +1,6 @@
 {
   "name": "@c9up/ream-linux-x64-gnu",
-  "version": "0.2.35",
+  "version": "0.2.36",
   "description": "The linux-x64-gnu native engine of @c9up/ream, installed by it as an optional dependency.",
   "os": [
     "linux"
