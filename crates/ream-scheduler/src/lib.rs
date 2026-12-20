@@ -432,6 +432,15 @@ mod tests {
     /// `registered_at`, with the clock reading `resumed_at`. Returns how many
     /// times it ran and its next due time.
     fn paris_dispatch(registered_at: &str, resumed_at: &str) -> (usize, String, String) {
+        paris_dispatch_cron("59 2 * * *", registered_at, resumed_at)
+    }
+
+    /// `paris_dispatch` for any cron expression.
+    fn paris_dispatch_cron(
+        cron: &str,
+        registered_at: &str,
+        resumed_at: &str,
+    ) -> (usize, String, String) {
         use crate::registry::{RegisteredTask, RegistryMap};
 
         let registry: Arc<Mutex<RegistryMap>> = Arc::new(Mutex::new(RegistryMap::new()));
@@ -440,7 +449,7 @@ mod tests {
         let invoker: Arc<dyn TaskInvoker> = Arc::new(CountingInvoker {
             count: Arc::clone(&counter),
         });
-        let schedule = parser::parse_cron("59 2 * * *")
+        let schedule = parser::parse_cron(cron)
             .unwrap()
             .in_timezone(parser::parse_timezone("Europe/Paris").unwrap());
         let task = RegisteredTask::new(
@@ -484,6 +493,23 @@ mod tests {
         assert_eq!(due, "2026-10-25T01:59:00Z");
         assert_eq!(runs, 1);
         assert_eq!(next, "2026-10-26T01:59:00Z");
+    }
+
+    #[test]
+    fn a_cron_firing_several_times_in_the_repeated_hour_runs_each_minute_once() {
+        // 2026-10-25: Paris goes back at 01:00Z, so local 02:00-02:59 is
+        // lived twice (00:00Z-00:59Z, then 01:00Z-01:59Z). `*/10 2` fires
+        // 02:00..02:50 on the first pass; 02:30 (00:30Z) already ran, the
+        // task was due at 00:50Z, and resumes at 01:24Z, mid second pass.
+        let (runs, due, next) = paris_dispatch_cron(
+            "*/10 2 * * *",
+            "2026-10-25T00:40:00Z",
+            "2026-10-25T01:24:00Z",
+        );
+        assert_eq!(due, "2026-10-25T00:50:00Z");
+        assert_eq!(runs, 1);
+        // Not 01:30Z (second pass of 02:30): the next day's first fire.
+        assert_eq!(next, "2026-10-26T01:00:00Z");
     }
 
     /// Alternating-panic invoker — panics on odd ticks, counts on even

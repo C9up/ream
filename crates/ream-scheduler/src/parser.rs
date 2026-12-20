@@ -92,6 +92,13 @@ impl FieldSet {
     }
 }
 
+/// A pass over the hour clocks repeat when they go back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    First,
+    Second,
+}
+
 /// A parsed cron schedule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
@@ -142,24 +149,43 @@ impl Schedule {
     }
 
     /// The next fire after a task that was due at `fired` has been run at
-    /// `now`: the first fire strictly after `now` that is not a second pass
-    /// of the wall-clock minute `fired` already ran.
+    /// `now`: the first fire strictly after `now` that does not replay the
+    /// repeated hour `fired` already ran.
     ///
     /// `next_after(now)` alone would hand back the second pass of a repeated
     /// minute (02:59 at 00:59Z, then again at 01:59Z when clocks go back), so
-    /// a repeated time would run twice.
+    /// a repeated time would run twice. Once `fired` is on the first pass of
+    /// a repeated hour, the whole second pass of that hour is skipped, not
+    /// only the minute `fired` ran: a cron with several fires in the hour
+    /// (`*/10 2 * * *`) resumed late would otherwise replay a minute the first
+    /// pass already covered. A task whose `fired` is not on a first pass (one
+    /// first registered during the second pass) keeps its second pass.
     pub fn next_after_run(&self, fired: Timestamp, now: Timestamp) -> Option<Timestamp> {
-        let next = self.next_after(now)?;
-        if next > fired && self.local_minute(next) == self.local_minute(fired) {
-            return self.next_after(next);
+        let mut next = self.next_after(now)?;
+        if self.pass(fired) == Some(Pass::First) {
+            // A repeated hour is far shorter than a day and never twice in
+            // one, so a second pass within a day of `fired` is its own.
+            let day = jiff::SignedDuration::from_hours(24);
+            while self.pass(next) == Some(Pass::Second) && next.duration_since(fired).abs() < day {
+                next = self.next_after(next)?;
+            }
         }
         Some(next)
     }
 
-    /// The wall-clock minute `instant` falls in, in this schedule's zone.
-    fn local_minute(&self, instant: Timestamp) -> civil::DateTime {
+    /// Which pass of a repeated hour `instant` falls on, or `None` outside
+    /// one.
+    fn pass(&self, instant: Timestamp) -> Option<Pass> {
         let at = self.timezone.to_datetime(instant);
-        at.date().at(at.hour(), at.minute(), 0, 0)
+        let ambiguous = self.timezone.to_ambiguous_timestamp(at);
+        let AmbiguousOffset::Fold { .. } = ambiguous.offset() else {
+            return None;
+        };
+        if ambiguous.earlier().ok()? == instant {
+            Some(Pass::First)
+        } else {
+            Some(Pass::Second)
+        }
     }
 
     /// The instant wall-clock `fire` fires at, if that is after `instant`.

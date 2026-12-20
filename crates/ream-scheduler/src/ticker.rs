@@ -118,7 +118,7 @@ impl Drop for Ticker {
 /// stalling registration during fan-out.
 ///
 /// `next_run` is advanced via `Schedule::next_after_run` — missed
-/// fires are dropped, and so is the second pass of a repeated local minute (see module-level "Missed-fire semantics").
+/// fires are dropped, and so is the second pass of a repeated hour whose first pass already ran (see module-level "Missed-fire semantics").
 fn dispatch_due_tasks(
     registry: &Arc<Mutex<RegistryMap>>,
     hook: &Arc<RwLock<Option<Arc<dyn ObservabilityHook>>>>,
