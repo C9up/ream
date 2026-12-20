@@ -251,6 +251,11 @@ export declare class EventBus {
     timeoutMs?: number | undefined | null,
     correlationId?: string | undefined | null,
   ): Promise<string>
+  /**
+   * Whether any subscription is registered. Synchronous and lock-free: an
+   * emitter asks it per event to skip a bus round trip nobody would hear.
+   */
+  hasSubscribers(): boolean
   /** Check if a pattern matches an event name (wildcard matching via Rust). */
   matchesWildcard(pattern: string, eventName: string): boolean
   /** Get subscription count. */

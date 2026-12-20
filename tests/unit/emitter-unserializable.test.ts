@@ -9,6 +9,7 @@ import { Emitter } from '../../src/events/Emitter.js'
 function emitter() {
   const bus = {
     emit: vi.fn(async () => {}),
+    hasSubscribers: () => true,
     on: vi.fn(),
     request: vi.fn(async () => ''),
   }

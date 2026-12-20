@@ -211,6 +211,11 @@ export class FakeBus {
     })
   }
 
+  /** Always true: the fake records every emit, so none may be skipped. */
+  hasSubscribers(): boolean {
+    return true
+  }
+
   matchesWildcard(pattern: string, eventName: string): boolean {
     return wildcardMatches(pattern, eventName)
   }

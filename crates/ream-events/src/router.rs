@@ -4,6 +4,7 @@
 
 use crate::event::Event;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -21,6 +22,9 @@ pub struct EventRouter {
     wildcards: RwLock<Vec<(String, SubscriptionId, EventHandler)>>,
     /// Next subscription ID
     next_id: std::sync::atomic::AtomicU64,
+    /// How many subscriptions are registered, kept beside the two maps so
+    /// `has_subscriptions` can answer without awaiting a lock.
+    live: std::sync::atomic::AtomicUsize,
 }
 
 impl EventRouter {
@@ -29,6 +33,7 @@ impl EventRouter {
             exact: RwLock::new(HashMap::new()),
             wildcards: RwLock::new(Vec::new()),
             next_id: std::sync::atomic::AtomicU64::new(1),
+            live: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -42,12 +47,14 @@ impl EventRouter {
         if pattern.contains('*') {
             let mut wildcards = self.wildcards.write().await;
             wildcards.push((pattern.to_string(), id, handler));
+            self.live.fetch_add(1, Ordering::SeqCst);
         } else {
             let mut exact = self.exact.write().await;
             exact
                 .entry(pattern.to_string())
                 .or_default()
                 .push((id, handler));
+            self.live.fetch_add(1, Ordering::SeqCst);
         }
 
         id
@@ -59,7 +66,9 @@ impl EventRouter {
         {
             let mut exact = self.exact.write().await;
             for subs in exact.values_mut() {
+                let before = subs.len();
                 subs.retain(|(id, _)| *id != sub_id);
+                self.live.fetch_sub(before - subs.len(), Ordering::SeqCst);
             }
             exact.retain(|_, subs| !subs.is_empty());
         }
@@ -67,7 +76,9 @@ impl EventRouter {
         // Remove from wildcard subscriptions
         {
             let mut wildcards = self.wildcards.write().await;
+            let before = wildcards.len();
             wildcards.retain(|(_, id, _)| *id != sub_id);
+            self.live.fetch_sub(before - wildcards.len(), Ordering::SeqCst);
         }
     }
 
@@ -77,8 +88,18 @@ impl EventRouter {
     /// that crosses into another runtime (a JavaScript callback) holds that
     /// runtime's resources for as long as it is registered.
     pub async fn clear(&self) {
-        self.exact.write().await.clear();
-        self.wildcards.write().await.clear();
+        let mut exact = self.exact.write().await;
+        let mut wildcards = self.wildcards.write().await;
+        let dropped = exact.values().map(Vec::len).sum::<usize>() + wildcards.len();
+        exact.clear();
+        wildcards.clear();
+        self.live.fetch_sub(dropped, Ordering::SeqCst);
+    }
+
+    /// Whether any subscription is registered. An event emitted while this is
+    /// false reaches nobody, so a caller may skip building it.
+    pub fn has_subscriptions(&self) -> bool {
+        self.live.load(Ordering::SeqCst) > 0
     }
 
     /// Dispatch an event to all matching subscribers.
@@ -212,6 +233,22 @@ mod tests {
     fn test_wildcard_catch_all() {
         assert!(wildcard_matches("*", "anything"));
         assert!(wildcard_matches("**", "anything.at.all"));
+    }
+
+    #[tokio::test]
+    async fn test_has_subscriptions_tracks_live_handlers() {
+        let router = EventRouter::new();
+        assert!(!router.has_subscriptions());
+        let exact = router.subscribe("a.b", Arc::new(|_| {})).await;
+        let wild = router.subscribe("a.*", Arc::new(|_| {})).await;
+        assert!(router.has_subscriptions());
+        router.unsubscribe(exact).await;
+        assert!(router.has_subscriptions());
+        router.unsubscribe(wild).await;
+        assert!(!router.has_subscriptions());
+        router.subscribe("c", Arc::new(|_| {})).await;
+        router.clear().await;
+        assert!(!router.has_subscriptions());
     }
 
     #[tokio::test]

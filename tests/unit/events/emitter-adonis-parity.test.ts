@@ -11,6 +11,7 @@ import { FakeBus } from '../../../src/events/testing/FakeBus.js'
 function emitter(): Emitter {
   return new Emitter({
     emit: async () => {},
+    hasSubscribers: () => true,
     on: () => {},
     request: async () => '',
   } as never)

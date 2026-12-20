@@ -329,6 +329,13 @@ impl EventBus {
         result.map_err(request_failed)
     }
 
+    /// Whether any subscription is registered. Synchronous and lock-free: an
+    /// emitter asks it per event to skip a bus round trip nobody would hear.
+    #[napi]
+    pub fn has_subscribers(&self) -> bool {
+        self.bus.has_subscriptions()
+    }
+
     /// Check if a pattern matches an event name (wildcard matching via Rust).
     #[napi]
     pub fn matches_wildcard(&self, pattern: String, event_name: String) -> napi::Result<bool> {

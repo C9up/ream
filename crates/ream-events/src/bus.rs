@@ -116,6 +116,12 @@ impl Bus {
         self.router.dispatch(event).await
     }
 
+    /// Whether an event emitted now has anywhere to go: a subscription, or an
+    /// event store that persists it. While this is false emitting is a no-op.
+    pub fn has_subscriptions(&self) -> bool {
+        self.store.is_some() || self.router.has_subscriptions()
+    }
+
     /// Subscribe to events matching a pattern.
     pub async fn subscribe(&self, pattern: &str, handler: EventHandler) -> SubscriptionId {
         self.router.subscribe(pattern, handler).await

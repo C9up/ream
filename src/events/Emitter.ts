@@ -606,6 +606,10 @@ export class Emitter {
    * wildcard listener saw a `correlationId` key nobody emitted.
    */
   #publishToBus(event: string, data: unknown): void {
+    // Nobody subscribed on the bus: the event would be encoded, crossed into
+    // Rust and dropped there. The lock-free check keeps a request's lifecycle
+    // events (`http:request`, `http:response`) free when nothing listens.
+    if (!this.#bus.hasSubscribers()) return
     // Serialize INSIDE the guard. `JSON.stringify` throws synchronously on a
     // cycle or a BigInt, and it was evaluated as an argument — so the throw
     // escaped past the `.catch` and crashed the caller.
