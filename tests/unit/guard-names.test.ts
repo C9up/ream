@@ -159,7 +159,7 @@ describe('RPC method guard gate', () => {
       const body: unknown = JSON.parse(String(ctx.response.getBody()))
       expect(ran).toBe(allowed)
       if (allowed) expect(body).toMatchObject({ result: 'done' })
-      else expect(body).toMatchObject({ error: { code: -32003, message: 'Unauthorized' } })
+      else expect(body).toMatchObject({ error: { code: -32001, message: 'Unauthorized' } })
     })
   }
 

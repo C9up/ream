@@ -267,7 +267,7 @@ describe('RPC guard levels', () => {
     return JSON.parse(ctx.response.getBody())
   }
 
-  const refused = { error: { code: -32003, message: 'Unauthorized' } }
+  const refused = { error: { code: -32001, message: 'Unauthorized' } }
 
   it('makes a method guard a level on top of its group guard', async () => {
     const rpc = new RpcRouter()

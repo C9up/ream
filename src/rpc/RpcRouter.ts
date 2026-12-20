@@ -43,6 +43,18 @@ import { composeMiddleware, runValidator } from '../middleware/Pipeline.js'
 import { safeJsonParse } from '../utils/safeJsonParse.js'
 import { safeStringify } from '../utils/safeStringify.js'
 
+/**
+ * JSON-RPC server-error code for a call no guard authenticated: the 401 of an
+ * RPC. The client reopens its session.
+ */
+export const RPC_UNAUTHENTICATED = -32001
+
+/**
+ * JSON-RPC server-error code for an authenticated caller whose role or
+ * permission is short: the 403 of an RPC. Reopening the session does not help.
+ */
+export const RPC_FORBIDDEN = -32003
+
 export type RpcHandler = (ctx: HttpContext, params: unknown) => Promise<unknown> | unknown
 
 /**
@@ -302,26 +314,26 @@ async function checkRpcAuthorization(
   if (def.guards.length > 0) {
     try {
       if (!(await authenticatedByGuardLevels(ctx.auth, def.guards))) {
-        return { code: -32003, message: 'Unauthorized' }
+        return { code: RPC_UNAUTHENTICATED, message: 'Unauthorized' }
       }
     } catch (err) {
-      if (isUnauthorizedError(err)) return { code: -32003, message: 'Unauthorized' }
+      if (isUnauthorizedError(err)) return { code: RPC_UNAUTHENTICATED, message: 'Unauthorized' }
       throw err
     }
   }
   const needsAuth = def.roles.length > 0 || def.permissions.length > 0
   if (needsAuth && !ctx.auth?.isAuthenticated) {
-    return { code: -32003, message: 'Unauthorized' }
+    return { code: RPC_UNAUTHENTICATED, message: 'Unauthorized' }
   }
   // The same reading as the HTTP gate: every requirement, roles at the top
   // level or under `user`.
   if (def.roles.length > 0 && !holdsRoles(ctx.auth, def.roles)) {
-    return { code: -32003, message: 'Insufficient role' }
+    return { code: RPC_FORBIDDEN, message: 'Insufficient role' }
   }
   // A token-authenticated call also needs the token to allow each permission.
   if (def.permissions.length > 0) {
     if (!(await holdsPermissions(ctx.auth, def.permissions))) {
-      return { code: -32003, message: 'Insufficient permissions' }
+      return { code: RPC_FORBIDDEN, message: 'Insufficient permissions' }
     }
   }
   return undefined

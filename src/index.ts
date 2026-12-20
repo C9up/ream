@@ -134,7 +134,7 @@ export { MultipartFile } from './bodyparser/MultipartFile.js'
 // JSON-RPC is opt-in and pulls the optional @c9up/comet peer, so it is NOT
 // re-exported from the core barrel — import it from the subpaths instead:
 //   '@c9up/ream/rpc/provider' → RpcProvider, RpcConfig, RpcProviderOptions
-//   '@c9up/ream/rpc/router'   → RpcRouter, RpcMethodBuilder, RpcHandler, RpcMethodDefinition, RpcWebSocketOptions
+//   '@c9up/ream/rpc/router'   → RpcRouter, RpcMethodBuilder, RpcHandler, RpcMethodDefinition, RpcWebSocketOptions, RPC_UNAUTHENTICATED, RPC_FORBIDDEN
 
 // ─── GraphQL ────────────────────────────────────────────────
 

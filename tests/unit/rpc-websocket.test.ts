@@ -218,7 +218,7 @@ describe('RpcRouter.webSocket() > auth', () => {
       { jsonrpc: '2.0', error: { code: -32003, message: 'Insufficient role' }, id: 1 },
     ])
     expect(anonymous.sent).toEqual([
-      { jsonrpc: '2.0', error: { code: -32003, message: 'Unauthorized' }, id: 1 },
+      { jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized' }, id: 1 },
     ])
   })
 })

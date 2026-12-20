@@ -441,7 +441,7 @@ describe('RpcProvider > auth, validation & middleware execution', () => {
         }),
       ).toThrow('boom')
       // Registered AFTER the throwing group — must NOT inherit its guard, or an
-      // unauthenticated call would be denied -32003 (leaked group config).
+      // unauthenticated call would be denied -32001 (leaked group config).
       rpc.method('free.ping', () => 'pong')
     })
     await provider.boot()
