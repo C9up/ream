@@ -485,6 +485,11 @@ export class Container {
     // it and nothing outside it does.
     const chain = this.#currentChain()
     if (chain === undefined) {
+      const settled = this.#settleWithoutChain(key, token, undefined, runtimeValues)
+      if (settled !== undefined) {
+        this.#emit(key, settled.value)
+        return settled.value as T
+      }
       return this.#runOpened(openChain(), () => this.resolve<T>(token, runtimeValues))
     }
 
@@ -502,6 +507,72 @@ export class Container {
     const value = await this.#chain.run(own, () => this.#resolveInner<T>(key, token, runtimeValues))
     this.#emit(key, value)
     return value
+  }
+
+  /**
+   * @internal {@link make} as a {@link ContainerResolver} asks it: seeing
+   * `values` first. The answers that need no chain are given without opening
+   * one (see {@link #settleWithoutChain}); everything else takes the layered
+   * path of {@link runWithScopedValues}.
+   */
+  makeScoped<T>(
+    values: ReadonlyMap<ServiceToken, unknown>,
+    token: ServiceToken,
+    runtimeValues?: unknown[],
+  ): Promise<T> {
+    if (this.#currentChain() === undefined) {
+      const key = this.#tokenToKey(token)
+      if (!this.#aliases.has(key)) {
+        const settled = this.#settleWithoutChain(key, token, values, runtimeValues)
+        if (settled !== undefined) {
+          this.#emit(key, settled.value)
+          return Promise.resolve(settled.value as T)
+        }
+      }
+    }
+    return this.runWithScopedValues(values, () => this.make<T>(token, runtimeValues))
+  }
+
+  /**
+   * Answer a top-level resolution (no chain open) that never reaches a
+   * factory, an async step or a dependency: a swapped-in factory, a
+   * conditional or contextual binding, a build under way and a class with
+   * dependencies all return `undefined` and take the full path.
+   *
+   * What it answers is what that path would, in the same order: a value bound
+   * on the resolver, a cached singleton, or a class with no constructor
+   * parameters and no `@Service` metadata. That last one is built inside the
+   * chain it would have had, so a constructor reading the container sees the
+   * same request-scoped values and the same cycle guard.
+   */
+  #settleWithoutChain(
+    key: ServiceToken,
+    token: ServiceToken,
+    values: ReadonlyMap<ServiceToken, unknown> | undefined,
+    runtimeValues: unknown[] | undefined,
+  ): { value: unknown } | undefined {
+    if (this.#overrides.has(key)) return undefined
+    if (values?.has(key)) return { value: values.get(key) }
+    if (this.#conditionalBindings.has(key)) return undefined
+    if (this.#singletons.has(key)) return { value: this.#singletons.get(key) }
+    if (this.#bindings.has(key) || typeof token !== 'function') return undefined
+    if (runtimeValues !== undefined && runtimeValues.length > 0) return undefined
+    if (this.#resolvingHooks.has(key) || getServiceMetadata(token) !== undefined) return undefined
+    if (token.length > 0 || readContainerInjectionDeps(token) !== undefined) return undefined
+    const paramTypes: unknown = Reflect.getMetadata('design:paramtypes', token)
+    if (Array.isArray(paramTypes) && paramTypes.length > 0) return undefined
+    if (getInjectTokens(token).size > 0) return undefined
+    const chain = openChain({
+      ...(values === undefined ? {} : { values }),
+      parent: token,
+      stack: [key],
+      set: new Set([key]),
+    })
+    try {
+      return { value: this.#chain.run(chain, () => Reflect.construct(token, [])) }
+    } finally {
+      chain.lifetime.open = false
+    }
   }
 
   /**

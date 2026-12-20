@@ -39,9 +39,7 @@ export class ContainerResolver {
    * `resolver.make`).
    */
   make<T>(token: ServiceToken, runtimeValues?: unknown[]): Promise<T> {
-    return this.#container.runWithScopedValues(this.#values, () =>
-      this.#container.make<T>(token, runtimeValues),
-    )
+    return this.#container.makeScoped<T>(this.#values, token, runtimeValues)
   }
 
   /**

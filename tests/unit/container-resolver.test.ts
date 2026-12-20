@@ -224,3 +224,26 @@ describe('container > createResolver and singleton caching', () => {
     expect((await b.make<Repo>(Repo)).id.value).toBe('second')
   })
 })
+
+describe('container.createResolver() > top-level fast path', () => {
+  class Plain {
+    readonly seen = 'plain'
+  }
+
+  it('builds a dependency-free class fresh each time and still sees its scoped values', async () => {
+    const container = new Container()
+    const resolver = container.createResolver()
+    resolver.bindValue(RequestId, new RequestId('r1'))
+    const a = await resolver.make(Plain)
+    const b = await resolver.make(Plain)
+    expect(a).not.toBe(b)
+    expect((await resolver.make(RequestId)).value).toBe('r1')
+    expect((await container.createResolver().make(RequestId)).value).toBe('none')
+  })
+
+  it('does not take the shortcut over an override', async () => {
+    const container = new Container()
+    container.swap(Plain, () => ({ seen: 'override' }))
+    expect((await container.createResolver().make(Plain)).seen).toBe('override')
+  })
+})
