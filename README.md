@@ -26,6 +26,10 @@ When the binary is missing, loading it throws `E_REAM_NAPI_NOT_FOUND`. Its `help
 
 In a checkout of this repository, `pnpm build:napi` builds `index.<platform>.node`, `scheduler.<platform>.node` and `events.<platform>.node` at the package root, and ream loads those files before looking for the platform package. After a version bump, `node scripts/platform-packages.mjs` rewrites the platform packages' manifests (`npm/<platform>/package.json`) and the optional dependencies; CI fails when they are stale.
 
+### Native worker threads
+
+The native runtime that serves HTTP, events and the scheduler starts one worker thread, because the JavaScript thread is the bottleneck of a Ream process and extra workers compete with it for the same cores. Set `REAM_WORKER_THREADS` to a positive integer to start more (for example on a host with idle cores and long-lived streaming or WebSocket connections). An unset, zero or invalid value means one.
+
 ## Features
 
 - **IoC Container** — `@Service()`, `@Inject()`, auto-resolution, scopes
