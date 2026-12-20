@@ -6,7 +6,7 @@
 
 mod crypto;
 
-use napi::bindgen_prelude::{Function, Promise, Uint8Array, Unknown};
+use napi::bindgen_prelude::{Function, Object, Promise, Uint8Array, Unknown};
 use napi::threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunctionCallMode};
 use napi::JsValue;
 use napi_derive::napi;
@@ -22,6 +22,36 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex as TokioMutex;
+
+/// The request object the handler receives, built field by field on the JS
+/// thread straight from the request struct. It has the shape the struct's serde
+/// form had, so `bodyTooLarge`, `multipart` and `websocket` exist only when set.
+/// No intermediate `serde_json::Value` tree is allocated on the tokio thread and
+/// freed on this one.
+fn request_to_js(env: &napi::Env, req: ReamRequest) -> napi::Result<Object<'_>> {
+    let mut obj = Object::new(env)?;
+    obj.set("method", req.method)?;
+    obj.set("path", req.path)?;
+    obj.set("query", req.query)?;
+    obj.set("headers", req.headers)?;
+    obj.set("body", req.body)?;
+    obj.set("bodyEncoding", req.body_encoding)?;
+    obj.set("remoteAddr", req.remote_addr)?;
+    obj.set("ip", req.ip)?;
+    obj.set("ips", req.ips)?;
+    obj.set("peerTrusted", req.peer_trusted)?;
+    if req.body_too_large {
+        obj.set("bodyTooLarge", true)?;
+    }
+    if let Some(multipart) = &req.multipart {
+        obj.set("multipart", env.to_js_value(multipart)?)?;
+    }
+    obj.set("cookies", req.cookies)?;
+    if req.websocket {
+        obj.set("websocket", true)?;
+    }
+    Ok(obj)
+}
 
 /// Typed response object crossing the TS→NAPI→Rust boundary.
 ///
@@ -442,35 +472,26 @@ impl HyperServer {
         // from the callback's own `Env` cannot satisfy the `'static` bound the
         // argument type carries. It is a pointer, and napi converts it back
         // before the scope ends.
-        let tsfn: FatalThreadsafeFunction<
-            serde_json::Value,
-            napi::sys::napi_value,
-            Promise<NapiResponse>,
-        > = callback
-            .build_threadsafe_function::<serde_json::Value>()
-            .callee_handled::<false>()
-            .build_callback(|ctx: ThreadsafeCallContext<serde_json::Value>| {
-                // Convert serde Value directly to JsObject (no JSON string intermediate)
-                Ok(ctx.env.to_js_value(&ctx.value)?.value().value)
-            })
-            .map_err(callback_failed)?;
+        let tsfn: FatalThreadsafeFunction<ReamRequest, napi::sys::napi_value, Promise<NapiResponse>> =
+            callback
+                .build_threadsafe_function::<ReamRequest>()
+                .callee_handled::<false>()
+                .build_callback(|ctx: ThreadsafeCallContext<ReamRequest>| {
+                    Ok(request_to_js(&ctx.env, ctx.value)?.value().value)
+                })
+                .map_err(callback_failed)?;
 
         let tsfn = Arc::new(tsfn);
 
         let handler: ream_http::RequestHandler = Arc::new(move |req: ReamRequest| {
             let tsfn = tsfn.clone();
             Box::pin(async move {
-                // Inbound: struct → serde Value (no JSON string).
-                // The threadsafe-function callback uses to_js_value to walk the
-                // Value into a JsObject directly — no JSON.parse on the JS side.
-                let req_value = serde_json::to_value(&req).unwrap_or_default();
-
                 // Outbound: typed NapiResponse — napi-rs walks the JS object tree
                 // straight into the Rust struct, no JSON.stringify on JS side
                 // and no serde_json::from_str on Rust side. Zero JSON ops per request.
                 // The return type is on the ThreadsafeFunction now, where
                 // napi 2 named it at this call site.
-                match tsfn.call_async(req_value).await {
+                match tsfn.call_async(req).await {
                     Ok(promise) => match promise.await {
                         Ok(napi_res) => napi_res.into(),
                         Err(_) => ReamResponse::text(500, "Handler rejected"),
