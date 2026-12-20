@@ -8,7 +8,7 @@
 //!
 //!   1. The JS handler generates a stream id (UUID), calls
 //!      [`StreamRegistry::register`] **before** returning, and ships the id
-//!      back inside `NapiResponse.stream_id`.
+//!      back as the `streamId` of its response.
 //!   2. The hyper response builder sees the id, looks up the matching
 //!      receiver, and feeds a hyper streaming body from it. Hyper emits
 //!      response headers immediately and polls the body for frames as JS

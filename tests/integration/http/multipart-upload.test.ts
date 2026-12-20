@@ -49,7 +49,7 @@ function isMultipart(value: unknown): value is MultipartPayload {
   return Array.isArray(fields) && Array.isArray(files)
 }
 
-function withMultipart(raw: Record<string, unknown>): NapiRequestWithMultipart {
+function withMultipart(raw: object): NapiRequestWithMultipart {
   const multipart = rawField(raw, 'multipart')
   const named = asRequest(raw)
   return isMultipart(multipart) ? { ...named, multipart } : named

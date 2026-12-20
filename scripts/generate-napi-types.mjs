@@ -44,16 +44,11 @@ const CALLBACK_REFINEMENTS = {
     from: 'callback: (arg: unknown) => unknown',
     to: 'callback: (eventJson: string, reply: (response: string) => void, fail: (message: string) => void) => void',
   },
-  'HyperServer.onRequest': {
-    // Only the argument is named. The `to` used to say
-    // `(request: string) => Promise<string> | string`, which described the
-    // boundary as it was BEFORE it stopped serialising: the Rust hands the
-    // handler a JsObject and awaits a `NapiResponse`, and napi's own output
-    // already said so. The refinement was overwriting a correct shape with a
-    // stale one, and nothing noticed because every caller of `onRequest` was
-    // outside the typecheck.
-    from: 'callback: (arg: unknown) => Promise<NapiResponse>',
-    to: 'callback: (request: Record<string, unknown>) => Promise<NapiResponse>',
+  'HyperServer.onNativeRequest': {
+    // The callback's own arguments, which napi's output leaves as `unknown`:
+    // the request id, the head, the body and the multipart payload.
+    from: 'callback: (arg0: number, arg1: string, arg2: string, arg3: MultipartArg) => void',
+    to: 'callback: (id: number, head: string, body: string, multipart: unknown) => void',
   },
   'HyperServer.onStreamDisconnect': {
     from: 'callback: (arg: unknown) => unknown',

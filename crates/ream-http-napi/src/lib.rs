@@ -6,15 +6,15 @@
 
 mod crypto;
 
-use napi::bindgen_prelude::{Function, Object, Promise, Uint8Array, Unknown};
+use napi::bindgen_prelude::{FnArgs, Function, Promise, Uint8Array, Unknown};
 use napi::threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunctionCallMode};
 use napi::JsValue;
 use napi_derive::napi;
 use ream_http::{
     BodyLimit, BodyLimits, ConnectionLimits, GrpcCall, GrpcLimits, GrpcReply, MessageData,
-    MultipartCounts, OriginPolicy, RateLimitConfig, RateLimiter, ReamRequest, ReamResponse,
-    ReamServer, SendError, ShieldConfig, ShieldFilter, StreamRegistry, TrustedProxies,
-    WebSocketEvent, WebSocketLimits, WebSocketRegistry,
+    MultipartCounts, MultipartPayload, OriginPolicy, RateLimitConfig, RateLimiter, ReamRequest,
+    ReamResponse, ReamServer, SendError, ShieldConfig, ShieldFilter, StreamRegistry,
+    TrustedProxies, WebSocketEvent, WebSocketLimits, WebSocketRegistry,
 };
 use ream_napi_core::callback::{callback_failed, FatalThreadsafeFunction};
 use ream_napi_core::catch_unwind_napi;
@@ -23,66 +23,178 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex as TokioMutex;
 
-/// The request object the handler receives, built field by field on the JS
-/// thread straight from the request struct. It has the shape the struct's serde
-/// form had, so `bodyTooLarge`, `multipart` and `websocket` exist only when set.
-/// No intermediate `serde_json::Value` tree is allocated on the tokio thread and
-/// freed on this one.
-fn request_to_js(env: &napi::Env, req: ReamRequest) -> napi::Result<Object<'_>> {
-    let mut obj = Object::new(env)?;
-    obj.set("method", req.method)?;
-    obj.set("path", req.path)?;
-    obj.set("query", req.query)?;
-    obj.set("headers", req.headers)?;
-    obj.set("body", req.body)?;
-    obj.set("bodyEncoding", req.body_encoding)?;
-    obj.set("remoteAddr", req.remote_addr)?;
-    obj.set("ip", req.ip)?;
-    obj.set("ips", req.ips)?;
-    obj.set("peerTrusted", req.peer_trusted)?;
-    if req.body_too_large {
-        obj.set("bodyTooLarge", true)?;
-    }
-    if let Some(multipart) = &req.multipart {
-        obj.set("multipart", env.to_js_value(multipart)?)?;
-    }
-    obj.set("cookies", req.cookies)?;
-    if req.websocket {
-        obj.set("websocket", true)?;
-    }
-    Ok(obj)
+/// Separates the fields of a request head and of a response header block.
+///
+/// A request head is built from values hyper has already validated (no NUL in
+/// a method, URI or header value). A response header block is built by the JS
+/// side, which drops any header whose name or value holds a NUL, the way
+/// `apply_headers` dropped it as an invalid header before.
+const FIELD_SEPARATOR: char = '\0';
+
+/// What reaches the JS handler for one request: its id, the head (every field
+/// but the body, in one string), the body, and the pre-parsed multipart
+/// payload when there is one.
+///
+/// The head is built on the tokio thread from the request struct, which is then
+/// dropped there. The JS thread receives two strings (one allocation each) and
+/// frees nothing else, where it used to build, then free, about forty objects
+/// and strings per request.
+///
+/// Layout, fields joined by NUL: method, path, query, remote address, client
+/// ip, flags (a digit: 1 peer trusted, 2 body too large, 4 websocket), body
+/// encoding, the number of ips and the ips, the number of cookies and the
+/// name and value of each, then the headers as name, value pairs up to the end.
+struct RequestPayload {
+    id: i64,
+    head: String,
+    body: String,
+    multipart: Option<MultipartPayload>,
 }
 
-/// Typed response object crossing the TS→NAPI→Rust boundary.
-///
-/// Using `#[napi(object)]` (instead of `String` carrying JSON) means napi-rs
-/// walks the JS object tree directly into Rust fields — zero JSON parse overhead.
-///
-/// When `stream_id` is set, `body` is ignored and the hyper response is fed
-/// from the matching entry in the shared `StreamRegistry`. The handler must
-/// have called [`HyperServer::register_stream`] with that id BEFORE
-/// returning, otherwise the response collapses to a 500 (E_STREAM_UNKNOWN).
-#[napi(object)]
-pub struct NapiResponse {
-    pub status: u32,
-    pub headers: HashMap<String, String>,
-    pub body: String,
-    pub stream_id: Option<String>,
-    /// With status 101: the socket registered with `registerWebSocket` that
-    /// this answer opens.
-    pub websocket_id: Option<String>,
-}
-
-impl From<NapiResponse> for ReamResponse {
-    fn from(r: NapiResponse) -> Self {
-        ReamResponse {
-            status: r.status as u16,
-            headers: r.headers,
-            body: r.body,
-            stream_id: r.stream_id,
-            websocket_id: r.websocket_id.map(String::into_boxed_str),
+impl RequestPayload {
+    fn new(id: i64, req: ReamRequest) -> Self {
+        let ReamRequest {
+            method,
+            path,
+            query,
+            headers,
+            body,
+            body_encoding,
+            remote_addr,
+            ip,
+            ips,
+            peer_trusted,
+            body_too_large,
+            multipart,
+            cookies,
+            websocket,
+        } = req;
+        let flags =
+            u8::from(peer_trusted) | (u8::from(body_too_large) << 1) | (u8::from(websocket) << 2);
+        let pairs = |map: &HashMap<String, String>| {
+            map.iter()
+                .map(|(name, value)| name.len() + value.len() + 2)
+                .sum::<usize>()
+        };
+        let mut head = String::with_capacity(
+            method.len()
+                + path.len()
+                + query.len()
+                + remote_addr.len()
+                + ip.len()
+                + body_encoding.len()
+                + ips.iter().map(|ip| ip.len() + 1).sum::<usize>()
+                + pairs(&cookies)
+                + pairs(&headers)
+                + 24,
+        );
+        for field in [&method, &path, &query, &remote_addr, &ip] {
+            head.push_str(field);
+            head.push(FIELD_SEPARATOR);
+        }
+        head.push(char::from(b'0' + flags));
+        head.push(FIELD_SEPARATOR);
+        head.push_str(&body_encoding);
+        head.push(FIELD_SEPARATOR);
+        head.push_str(&ips.len().to_string());
+        for ip in &ips {
+            head.push(FIELD_SEPARATOR);
+            head.push_str(ip);
+        }
+        head.push(FIELD_SEPARATOR);
+        head.push_str(&cookies.len().to_string());
+        for (name, value) in cookies.iter().chain(headers.iter()) {
+            head.push(FIELD_SEPARATOR);
+            head.push_str(name);
+            head.push(FIELD_SEPARATOR);
+            head.push_str(value);
+        }
+        Self {
+            id,
+            head,
+            body,
+            multipart,
         }
     }
+}
+
+/// The multipart payload as a JS value, or `undefined` for every other request.
+pub struct MultipartArg(Option<MultipartPayload>);
+
+impl napi::bindgen_prelude::ToNapiValue for MultipartArg {
+    unsafe fn to_napi_value(
+        env: napi::sys::napi_env,
+        value: Self,
+    ) -> napi::Result<napi::sys::napi_value> {
+        let env = napi::Env::from_raw(env);
+        match &value.0 {
+            Some(multipart) => Ok(env.to_js_value(multipart)?.raw()),
+            None => Ok(napi::bindgen_prelude::Undefined::to_napi_value(
+                env.raw(),
+                (),
+            )?),
+        }
+    }
+}
+
+/// What the JS request handler is called with: id, head, body, multipart.
+type RequestArgs = FnArgs<(i64, String, String, MultipartArg)>;
+
+/// The responses the JS handler still owes, by request id.
+///
+/// A request registers its slot before the handler is called, and removes it
+/// when its future is dropped: a client that disconnects while the handler is
+/// still working leaves no slot behind, and the late `respond` finds none.
+#[derive(Default)]
+struct PendingResponses {
+    next: std::sync::atomic::AtomicI64,
+    slots: std::sync::Mutex<HashMap<i64, tokio::sync::oneshot::Sender<ReamResponse>>>,
+}
+
+impl PendingResponses {
+    fn open(
+        self: &Arc<Self>,
+    ) -> Option<(PendingSlot, tokio::sync::oneshot::Receiver<ReamResponse>)> {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.slots.lock().ok()?.insert(id, sender);
+        Some((
+            PendingSlot {
+                id,
+                pending: self.clone(),
+            },
+            receiver,
+        ))
+    }
+
+    fn take(&self, id: i64) -> Option<tokio::sync::oneshot::Sender<ReamResponse>> {
+        self.slots.lock().ok()?.remove(&id)
+    }
+}
+
+/// One request's entry in [`PendingResponses`], removed when it goes away.
+struct PendingSlot {
+    id: i64,
+    pending: Arc<PendingResponses>,
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        self.pending.take(self.id);
+    }
+}
+
+/// The header block of a response: names and values, alternating, NUL-separated.
+fn decode_response_headers(block: &str) -> HashMap<String, String> {
+    if block.is_empty() {
+        return HashMap::new();
+    }
+    let mut headers = HashMap::new();
+    let mut fields = block.split(FIELD_SEPARATOR);
+    while let (Some(name), Some(value)) = (fields.next(), fields.next()) {
+        headers.insert(name.to_owned(), value.to_owned());
+    }
+    headers
 }
 
 /// One gRPC call, handed to the JS handler registered with `onGrpc`.
@@ -368,6 +480,9 @@ pub struct HyperServer {
     port: u16,
     host: std::net::IpAddr,
     handler: Arc<std::sync::Mutex<Option<ream_http::RequestHandler>>>,
+    /// The responses the JS handler still owes: `respond` and `failRequest`
+    /// settle them.
+    pending: Arc<PendingResponses>,
     /// Same lifecycle as `handler`: set before `listen()`, cleared by
     /// `close()` so its threadsafe function stops pinning the event loop.
     grpc_handler: Arc<std::sync::Mutex<Option<ream_http::GrpcHandler>>>,
@@ -431,6 +546,7 @@ impl HyperServer {
                 port,
                 host,
                 handler: Arc::new(std::sync::Mutex::new(None)),
+                pending: Arc::new(PendingResponses::default()),
                 grpc_handler: Arc::new(std::sync::Mutex::new(None)),
                 grpc_limits: Arc::new(std::sync::Mutex::new(GrpcLimits::default())),
                 grpc_cancel: Arc::new(std::sync::Mutex::new(None)),
@@ -447,56 +563,52 @@ impl HyperServer {
         })
     }
 
-    /// Register the request handler.
+    /// Register the request handler: called with the request id, the head
+    /// (see `RequestPayload`), the body and the multipart payload (or
+    /// `undefined`). It answers with `respond(id, ...)`, or `failRequest(id)`
+    /// when it cannot.
     ///
-    /// The request arrives as an OBJECT (`serde_json::Value` → `JsObject`) and
-    /// the handler answers with a `NapiResponse` object — not the JSON strings
-    /// this comment described until the boundary stopped carrying them.
+    /// The handler's own promise is not awaited here: a promise costs two
+    /// closures created per request, and a second trip through the threadsafe
+    /// function to hand its value back. One `respond` call carries the answer.
     #[napi]
-    pub fn on_request(
+    pub fn on_native_request(
         &self,
-        // The promise the handler returns is part of the FUNCTION's type in
-        // napi 3, where napi 2 named it at the `call_async` call site.
-        callback: Function<'static, Unknown<'static>, Promise<NapiResponse>>,
+        callback: Function<'static, RequestArgs, ()>,
     ) -> napi::Result<()> {
-        // Pass request as serde_json::Value → JsObject (no string serialization).
-        // Response comes back as JSON string (TS side still stringifies for now).
         // `CalleeHandled = false`, like every other threadsafe function here:
-        // napi 3 implements `call_async` for BOTH modes — the `false` variant
-        // takes the value directly where the `true` one takes a `Result` — so
-        // awaiting the handler's promise costs nothing here. Taking `true`
-        // would have prepended a `null` and changed `onRequest(request => …)`
-        // into `(err, request) => …` for every caller.
-        //
-        // The argument type is the RAW `napi_value`: a `Unknown<'a>` produced
-        // from the callback's own `Env` cannot satisfy the `'static` bound the
-        // argument type carries. It is a pointer, and napi converts it back
-        // before the scope ends.
-        let tsfn: FatalThreadsafeFunction<ReamRequest, napi::sys::napi_value, Promise<NapiResponse>> =
-            callback
-                .build_threadsafe_function::<ReamRequest>()
-                .callee_handled::<false>()
-                .build_callback(|ctx: ThreadsafeCallContext<ReamRequest>| {
-                    Ok(request_to_js(&ctx.env, ctx.value)?.value().value)
-                })
-                .map_err(callback_failed)?;
+        // the arguments arrive as they are, with no leading `null`.
+        let tsfn: FatalThreadsafeFunction<RequestPayload, RequestArgs, ()> = callback
+            .build_threadsafe_function::<RequestPayload>()
+            .callee_handled::<false>()
+            .build_callback(|ctx: ThreadsafeCallContext<RequestPayload>| {
+                let RequestPayload {
+                    id,
+                    head,
+                    body,
+                    multipart,
+                } = ctx.value;
+                Ok(FnArgs::from((id, head, body, MultipartArg(multipart))))
+            })
+            .map_err(callback_failed)?;
 
         let tsfn = Arc::new(tsfn);
+        let pending = self.pending.clone();
 
         let handler: ream_http::RequestHandler = Arc::new(move |req: ReamRequest| {
             let tsfn = tsfn.clone();
+            let pending = pending.clone();
             Box::pin(async move {
-                // Outbound: typed NapiResponse — napi-rs walks the JS object tree
-                // straight into the Rust struct, no JSON.stringify on JS side
-                // and no serde_json::from_str on Rust side. Zero JSON ops per request.
-                // The return type is on the ThreadsafeFunction now, where
-                // napi 2 named it at this call site.
-                match tsfn.call_async(req).await {
-                    Ok(promise) => match promise.await {
-                        Ok(napi_res) => napi_res.into(),
-                        Err(_) => ReamResponse::text(500, "Handler rejected"),
-                    },
-                    Err(_) => ReamResponse::text(500, "Failed to call handler"),
+                let Some((slot, answer)) = pending.open() else {
+                    return ReamResponse::text(500, "Failed to call handler");
+                };
+                let payload = RequestPayload::new(slot.id, req);
+                if tsfn.call(payload, ThreadsafeFunctionCallMode::NonBlocking) != napi::Status::Ok {
+                    return ReamResponse::text(500, "Failed to call handler");
+                }
+                match answer.await {
+                    Ok(response) => response,
+                    Err(_) => ReamResponse::text(500, "Handler rejected"),
                 }
             })
         });
@@ -506,6 +618,45 @@ impl HyperServer {
         *guard = Some(handler);
 
         Ok(())
+    }
+
+    /// Answer the request `id`: the status, the headers (names and values
+    /// alternating, NUL-separated), the body, and the stream or WebSocket the
+    /// answer opens. `false` when nothing waits for it any more: the client
+    /// disconnected, or the request was answered already.
+    ///
+    /// With a `stream_id`, `body` is ignored and the response is fed from the
+    /// matching entry in the `StreamRegistry`; the handler must have called
+    /// `registerStream` with that id before answering, otherwise the response
+    /// collapses to a 500 (E_STREAM_UNKNOWN).
+    #[napi]
+    pub fn respond(
+        &self,
+        id: i64,
+        status: u32,
+        headers: String,
+        body: String,
+        stream_id: Option<String>,
+        websocket_id: Option<String>,
+    ) -> bool {
+        let Some(sender) = self.pending.take(id) else {
+            return false;
+        };
+        sender
+            .send(ReamResponse {
+                status: status as u16,
+                headers: decode_response_headers(&headers),
+                body,
+                stream_id,
+                websocket_id: websocket_id.map(String::into_boxed_str),
+            })
+            .is_ok()
+    }
+
+    /// The handler could not answer the request `id`: it is answered 500.
+    #[napi]
+    pub fn fail_request(&self, id: i64) {
+        self.pending.take(id);
     }
 
     /// Register the gRPC handler. From `listen()` on, `application/grpc`
@@ -916,14 +1067,14 @@ impl HyperServer {
 
     // ─── Streaming response API (SSE etc.) ─────────────────────
     //
-    // The buffered request/response path (`onRequest` → return body) covers
+    // The buffered request/response path (`respond` with a body) covers
     // the common case. SSE and chunked downloads need an open connection
     // that JS keeps feeding for minutes or hours. Those four methods stitch
     // that into the buffered path without breaking the existing contract:
     //
     //   1. The handler picks a fresh `stream_id` (UUID), calls
     //      `registerStream(id)` (synchronous from JS — awaited promise),
-    //      and returns a `NapiResponse` carrying that id.
+    //      and answers with a response carrying that id.
     //   2. Hyper sees the id and feeds the response body from the matching
     //      `StreamRegistry` entry instead of the buffered string.
     //   3. JS calls `writeStream(id, chunk)` repeatedly. Returns `false`
@@ -1310,4 +1461,58 @@ pub fn graphql_schema_types(sdl: String) -> napi::Result<String> {
         serde_json::to_string(&types)
             .map_err(|e| coded("E_GRAPHQL_SERIALIZE_FAILED", e.to_string()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> ReamRequest {
+        let mut headers = HashMap::new();
+        headers.insert("host".to_string(), "app.test".to_string());
+        let mut req = ReamRequest::from_hyper_with_addr(
+            "POST",
+            "/a?x=1",
+            headers,
+            "body".to_string(),
+            "10.0.0.1".to_string(),
+        );
+        req.ip = "1.2.3.4".to_string();
+        req.ips = vec!["10.0.0.1".to_string(), "1.2.3.4".to_string()];
+        req.peer_trusted = true;
+        req.websocket = true;
+        req.cookies.insert("sid".to_string(), "abc".to_string());
+        req
+    }
+
+    #[test]
+    fn the_head_holds_every_field_but_the_body_in_order() {
+        let payload = RequestPayload::new(7, request());
+        assert_eq!(payload.id, 7);
+        assert_eq!(payload.body, "body");
+        let fields: Vec<&str> = payload.head.split(FIELD_SEPARATOR).collect();
+        assert_eq!(
+            fields,
+            [
+                "POST", "/a", "x=1", "10.0.0.1", "1.2.3.4", "5", "utf8", "2", "10.0.0.1",
+                "1.2.3.4", "1", "sid", "abc", "host", "app.test"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_head_with_no_ips_cookies_or_headers_ends_on_the_two_counts() {
+        let req = ReamRequest::from_hyper("GET", "/", HashMap::new(), String::new());
+        let payload = RequestPayload::new(0, req);
+        assert!(payload.head.ends_with("\0utf8\x000\x000"));
+    }
+
+    #[test]
+    fn a_response_header_block_alternates_names_and_values() {
+        let headers = decode_response_headers("content-type\0text/plain\0x-empty\0");
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers["content-type"], "text/plain");
+        assert_eq!(headers["x-empty"], "");
+        assert!(decode_response_headers("").is_empty());
+    }
 }

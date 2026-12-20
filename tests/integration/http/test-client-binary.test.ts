@@ -14,7 +14,7 @@ const networkAllowed = process.env.REAM_SKIP_NETWORK_TESTS !== '1'
 const describeIfNetwork = networkAllowed ? describe : describe.skip
 
 /** The base64 content of the first uploaded file, as the native parser read it. */
-function firstFile(raw: Record<string, unknown>): string {
+function firstFile(raw: object): string {
   const payload = rawField(raw, 'multipart')
   if (typeof payload !== 'object' || payload === null) return ''
   const files: unknown = Reflect.get(payload, 'files')

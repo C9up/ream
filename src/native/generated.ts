@@ -5,30 +5,6 @@
 // description that can disagree with the code it describes.
 
 /**
- * Typed response object crossing the TS→NAPI→Rust boundary.
- *
- * Using `#[napi(object)]` (instead of `String` carrying JSON) means napi-rs
- * walks the JS object tree directly into Rust fields — zero JSON parse overhead.
- *
- * When `stream_id` is set, `body` is ignored and the hyper response is fed
- * from the matching entry in the shared `StreamRegistry`. The handler must
- * have called [`HyperServer::register_stream`] with that id BEFORE
- * returning, otherwise the response collapses to a 500 (E_STREAM_UNKNOWN).
- */
-
-export interface NapiResponse {
-  status: number
-  headers: Record<string, string>
-  body: string
-  streamId?: string
-  /**
-   * With status 101: the socket registered with `registerWebSocket` that
-   * this answer opens.
-   */
-  websocketId?: string
-}
-
-/**
  * One gRPC call, handed to the JS handler registered with `onGrpc`.
  *
  * The message crosses as BYTES — never through the `String` (base64 for
@@ -273,13 +249,39 @@ export declare class HyperServer {
    */
   constructor(port?: number | undefined | null, host?: string | undefined | null)
   /**
-   * Register the request handler.
+   * Register the request handler: called with the request id, the head
+   * (see `RequestPayload`), the body and the multipart payload (or
+   * `undefined`). It answers with `respond(id, ...)`, or `failRequest(id)`
+   * when it cannot.
    *
-   * The request arrives as an OBJECT (`serde_json::Value` → `JsObject`) and
-   * the handler answers with a `NapiResponse` object — not the JSON strings
-   * this comment described until the boundary stopped carrying them.
+   * The handler's own promise is not awaited here: a promise costs two
+   * closures created per request, and a second trip through the threadsafe
+   * function to hand its value back. One `respond` call carries the answer.
    */
-  onRequest(callback: (request: Record<string, unknown>) => Promise<NapiResponse>): void
+  onNativeRequest(
+    callback: (id: number, head: string, body: string, multipart: unknown) => void,
+  ): void
+  /**
+   * Answer the request `id`: the status, the headers (names and values
+   * alternating, NUL-separated), the body, and the stream or WebSocket the
+   * answer opens. `false` when nothing waits for it any more: the client
+   * disconnected, or the request was answered already.
+   *
+   * With a `stream_id`, `body` is ignored and the response is fed from the
+   * matching entry in the `StreamRegistry`; the handler must have called
+   * `registerStream` with that id before answering, otherwise the response
+   * collapses to a 500 (E_STREAM_UNKNOWN).
+   */
+  respond(
+    id: number,
+    status: number,
+    headers: string,
+    body: string,
+    streamId?: string | undefined | null,
+    websocketId?: string | undefined | null,
+  ): boolean
+  /** The handler could not answer the request `id`: it is answered 500. */
+  failRequest(id: number): void
   /**
    * Register the gRPC handler. From `listen()` on, `application/grpc`
    * requests on this port are gRPC calls handed to it; without it they stay
@@ -446,16 +448,18 @@ export declare class HyperServer {
 export declare class RustScheduler {
   constructor()
   /**
-   * Register a task. `cronExpr` is a standard 5-field cron expression
-   * evaluated in UTC.
+   * Register a task. `cronExpr` is a standard 5-field cron expression,
+   * read in `timezone` (an IANA name) or in UTC when it is omitted.
    *
-   * Throws with `DUPLICATE_TASK` if `name` already exists, or
-   * `INVALID_CRON` if the expression is malformed.
+   * Throws with `DUPLICATE_TASK` if `name` already exists,
+   * `INVALID_CRON` if the expression is malformed, or `INVALID_TIMEZONE`
+   * if the zone is unknown.
    */
   register(
     name: string,
     cronExpr: string,
     callback: (invocation: { taskName: string; scheduledForMs: number }) => void,
+    timezone?: string | undefined | null,
   ): void
   /** Remove a task. Idempotent — unknown names are not an error. */
   unregister(name: string): void

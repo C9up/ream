@@ -26,8 +26,10 @@ function loadNativeModule() {
   return require(join(__dirname, '..', '..', '..', `index.${suffix}.node`))
 }
 
+import { withRequestHandler } from '../../../src/server/nativeHttp.js'
+
 const native = loadNativeModule()
 
-export const HyperServer = native.HyperServer
+export const HyperServer = withRequestHandler(native.HyperServer)
 export const graphqlSchemaTypes = native.graphqlSchemaTypes
 export const hmacVerify = native.hmacVerify

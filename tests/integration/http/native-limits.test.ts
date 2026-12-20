@@ -12,10 +12,10 @@ import { track } from './servers.js'
 const networkAllowed = process.env.REAM_SKIP_NETWORK_TESTS !== '1'
 const describeIfNetwork = networkAllowed ? describe : describe.skip
 
-type Configure = (server: HyperServer) => void
+type Configure = (server: InstanceType<typeof HyperServer>) => void
 
 async function serve(
-  echo: (raw: Record<string, unknown>) => string,
+  echo: (raw: object) => string,
   configure: Configure = () => {},
 ): Promise<{ port: number; calls: () => number; close: () => Promise<void> }> {
   const server = track(new HyperServer(0))
@@ -56,7 +56,7 @@ function rawExchange(port: number, payload: string, waitMs = 3000): Promise<stri
   })
 }
 
-function ipsOf(raw: Record<string, unknown>): string[] {
+function ipsOf(raw: object): string[] {
   const value = rawField(raw, 'ips')
   return Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : []
 }
@@ -127,7 +127,7 @@ describeIfNetwork('native server > shield', () => {
 
 describeIfNetwork('native server > body limits', () => {
   /** The marker and how much body reached JS, as a JSON body ending in `}}`. */
-  const overLimit = (raw: Record<string, unknown>) =>
+  const overLimit = (raw: object) =>
     JSON.stringify({
       seen: {
         tooLarge: rawField(raw, 'bodyTooLarge') === true,
@@ -193,7 +193,7 @@ describeIfNetwork('native server > body limits', () => {
     return form
   }
 
-  const parts = (raw: Record<string, unknown>) => {
+  const parts = (raw: object) => {
     const payload = rawField(raw, 'multipart')
     const count = (key: string): number => {
       if (typeof payload !== 'object' || payload === null) return -1

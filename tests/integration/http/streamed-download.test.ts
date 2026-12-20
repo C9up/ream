@@ -11,8 +11,8 @@
 import { randomBytes } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
+import type { HttpKernelResponse } from '../../../src/HttpKernel.js'
 import { Response } from '../../../src/http/Response.js'
-import type { NapiResponse } from '../../../src/native/generated.js'
 import { HyperServer } from './loader.js'
 import { asRequest, type NapiRequest } from './napi-request.js'
 import { track } from './servers.js'
@@ -22,7 +22,10 @@ const describeIfNetwork = networkAllowed ? describe : describe.skip
 
 /** Boot a server whose handler can push onto its own stream registry. */
 async function serve(
-  handler: (req: NapiRequest, server: InstanceType<typeof HyperServer>) => Promise<NapiResponse>,
+  handler: (
+    req: NapiRequest,
+    server: InstanceType<typeof HyperServer>,
+  ) => Promise<HttpKernelResponse>,
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const server = track(new HyperServer(0))
   // Raw record in, the five named fields out — the Rust declares no shape for

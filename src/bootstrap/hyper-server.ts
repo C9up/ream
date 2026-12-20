@@ -23,13 +23,11 @@
 import { E_REAM_NAPI_LOAD_FAILED } from '../errors/codes.js'
 import { loadNapi } from '../helpers/napi-loader.js'
 import type { HyperServerLike } from '../Ignitor.js'
-
-interface HyperServerCtor {
-  new (port: number, host?: string): HyperServerLike
-}
+import type { HyperServer } from '../native/generated.js'
+import { withRequestHandler } from '../server/nativeHttp.js'
 
 interface HyperServerNapiModule {
-  HyperServer: HyperServerCtor
+  HyperServer: typeof HyperServer
 }
 
 function isHyperServerNapi(value: unknown): value is HyperServerNapiModule {
@@ -60,6 +58,6 @@ export function createHyperServerFactory(): (port: number, host?: string) => Hyp
     ])
   }
 
-  const Ctor = mod.HyperServer
+  const Ctor = withRequestHandler(mod.HyperServer)
   return (port: number, host?: string) => new Ctor(port, host)
 }
