@@ -58,12 +58,7 @@ export type AppEnvironment = 'web' | 'console' | 'test' | 'repl' | 'unknown'
  * runs at exactly the wrong moment.
  */
 export type ApplicationState =
-  | 'created'
-  | 'initiated'
-  | 'booted'
-  | 'ready'
-  | 'terminating'
-  | 'terminated'
+  'created' | 'initiated' | 'booted' | 'ready' | 'terminating' | 'terminated'
 
 /**
  * What the application keeps of the rc file.

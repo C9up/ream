@@ -160,9 +160,7 @@ export interface DeliveryInfo {
  * {@link DeliveryInfo}.
  */
 export type DurableListener<T = unknown> =
-  | ((data: T, delivery: DeliveryInfo) => unknown)
-  | ListenerConstructor<T>
-  | ListenerTuple
+  ((data: T, delivery: DeliveryInfo) => unknown) | ListenerConstructor<T> | ListenerTuple
 
 /** A subscriber that failed, with what it threw. */
 export interface DeliveryFailure {

@@ -38,8 +38,7 @@ function hasSetCommands(client: SessionRedisClient): client is TaggingRedisClien
 
 /** Where the client comes from — resolved once, on the first request that needs it. */
 export type SessionRedisClientSource =
-  | SessionRedisClient
-  | (() => SessionRedisClient | Promise<SessionRedisClient>)
+  SessionRedisClient | (() => SessionRedisClient | Promise<SessionRedisClient>)
 
 export interface RedisSessionOptions {
   /** Key prefix. Namespacing matters: a session store usually shares a database. */

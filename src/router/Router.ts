@@ -91,10 +91,7 @@ export type WebSocketRouteHandlerFunction = (ctx: WebSocketContext) => unknown
  * controller method (which receives the same context, `socket` included).
  */
 export type WebSocketRouteHandler =
-  | WebSocketRouteHandlerFunction
-  | ControllerAction
-  | LazyControllerAction
-  | string
+  WebSocketRouteHandlerFunction | ControllerAction | LazyControllerAction | string
 
 /**
  * Param matcher — a bare RegExp, or the AdonisJS `{ match, cast }` shape.
