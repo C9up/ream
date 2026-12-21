@@ -140,6 +140,29 @@ impl napi::bindgen_prelude::ToNapiValue for MultipartArg {
 /// What the JS request handler is called with: id, head, body, multipart.
 type RequestArgs = FnArgs<(i64, String, String, MultipartArg)>;
 
+/// What the JS handler answered, as `respond` received it. The header block is
+/// still undecoded: decoding it builds a map, work the Tokio thread that sends
+/// the response does, so the JavaScript thread is back to its loop sooner.
+struct HandlerAnswer {
+    status: u16,
+    headers: String,
+    body: String,
+    stream_id: Option<String>,
+    websocket_id: Option<Box<str>>,
+}
+
+impl From<HandlerAnswer> for ReamResponse {
+    fn from(answer: HandlerAnswer) -> Self {
+        Self {
+            status: answer.status,
+            headers: decode_response_headers(&answer.headers),
+            body: answer.body,
+            stream_id: answer.stream_id,
+            websocket_id: answer.websocket_id,
+        }
+    }
+}
+
 /// The responses the JS handler still owes, by request id.
 ///
 /// A request registers its slot before the handler is called, and removes it
@@ -148,13 +171,13 @@ type RequestArgs = FnArgs<(i64, String, String, MultipartArg)>;
 #[derive(Default)]
 struct PendingResponses {
     next: std::sync::atomic::AtomicI64,
-    slots: std::sync::Mutex<HashMap<i64, tokio::sync::oneshot::Sender<ReamResponse>>>,
+    slots: std::sync::Mutex<HashMap<i64, tokio::sync::oneshot::Sender<HandlerAnswer>>>,
 }
 
 impl PendingResponses {
     fn open(
         self: &Arc<Self>,
-    ) -> Option<(PendingSlot, tokio::sync::oneshot::Receiver<ReamResponse>)> {
+    ) -> Option<(PendingSlot, tokio::sync::oneshot::Receiver<HandlerAnswer>)> {
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.slots.lock().ok()?.insert(id, sender);
@@ -167,7 +190,7 @@ impl PendingResponses {
         ))
     }
 
-    fn take(&self, id: i64) -> Option<tokio::sync::oneshot::Sender<ReamResponse>> {
+    fn take(&self, id: i64) -> Option<tokio::sync::oneshot::Sender<HandlerAnswer>> {
         self.slots.lock().ok()?.remove(&id)
     }
 }
@@ -607,7 +630,7 @@ impl HyperServer {
                     return ReamResponse::text(500, "Failed to call handler");
                 }
                 match answer.await {
-                    Ok(response) => response,
+                    Ok(answer) => answer.into(),
                     Err(_) => ReamResponse::text(500, "Handler rejected"),
                 }
             })
@@ -643,9 +666,9 @@ impl HyperServer {
             return false;
         };
         sender
-            .send(ReamResponse {
+            .send(HandlerAnswer {
                 status: status as u16,
-                headers: decode_response_headers(&headers),
+                headers,
                 body,
                 stream_id,
                 websocket_id: websocket_id.map(String::into_boxed_str),
@@ -1514,5 +1537,20 @@ mod tests {
         assert_eq!(headers["content-type"], "text/plain");
         assert_eq!(headers["x-empty"], "");
         assert!(decode_response_headers("").is_empty());
+    }
+
+    #[test]
+    fn an_answer_decodes_its_header_block_when_it_becomes_a_response() {
+        let response = ReamResponse::from(HandlerAnswer {
+            status: 201,
+            headers: "x-a\0b\0".to_owned(),
+            body: "ok".to_owned(),
+            stream_id: None,
+            websocket_id: Some("ws".into()),
+        });
+        assert_eq!(response.status, 201);
+        assert_eq!(response.headers["x-a"], "b");
+        assert_eq!(response.body, "ok");
+        assert_eq!(response.websocket_id.as_deref(), Some("ws"));
     }
 }
