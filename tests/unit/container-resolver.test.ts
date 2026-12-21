@@ -237,13 +237,13 @@ describe('container.createResolver() > top-level fast path', () => {
     const a = await resolver.make(Plain)
     const b = await resolver.make(Plain)
     expect(a).not.toBe(b)
-    expect((await resolver.make(RequestId)).value).toBe('r1')
-    expect((await container.createResolver().make(RequestId)).value).toBe('none')
+    expect((await resolver.make<RequestId>(RequestId)).value).toBe('r1')
+    expect((await container.createResolver().make<RequestId>(RequestId)).value).toBe('none')
   })
 
   it('does not take the shortcut over an override', async () => {
     const container = new Container()
     container.swap(Plain, () => ({ seen: 'override' }))
-    expect((await container.createResolver().make(Plain)).seen).toBe('override')
+    expect((await container.createResolver().make<{ seen: string }>(Plain)).seen).toBe('override')
   })
 })

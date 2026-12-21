@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { HttpContext } from '../../src/http/HttpContext.js'
 import { RPC_FORBIDDEN, RPC_UNAUTHENTICATED, RpcRouter } from '../../src/rpc/RpcRouter.js'
 
-async function call(rpc: RpcRouter, auth: HttpContext['auth']): Promise<unknown> {
+async function call(rpc: RpcRouter, auth?: HttpContext['auth']): Promise<unknown> {
   const body = JSON.stringify({ jsonrpc: '2.0', method: 'x.y', id: 1 })
   const ctx = new HttpContext(
     'req-1',
@@ -23,7 +23,7 @@ async function call(rpc: RpcRouter, auth: HttpContext['auth']): Promise<unknown>
     {},
     { pattern: '/rpc', middleware: [] },
   )
-  ctx.auth = auth
+  if (auth) ctx.auth = auth
   await rpc.handle(ctx)
   return JSON.parse(ctx.response.getBody())
 }
@@ -40,7 +40,7 @@ describe('RPC authorization codes', () => {
     expect(await call(rpc, { isAuthenticated: false })).toMatchObject({
       error: { code: RPC_UNAUTHENTICATED, message: 'Unauthorized' },
     })
-    expect(await call(rpc, undefined)).toMatchObject({
+    expect(await call(rpc)).toMatchObject({
       error: { code: RPC_UNAUTHENTICATED },
     })
   })
