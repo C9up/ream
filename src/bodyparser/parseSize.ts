@@ -10,9 +10,19 @@ import { parse } from '../helpers/bytes.js'
  * application did not set is worse than a boot that refuses to start.
  */
 export function parseSize(size: string | number): number {
+  const known = READ.get(size)
+  if (known !== undefined) return known
   const bytes = parse(size)
   if (bytes === null || !Number.isFinite(bytes) || bytes < 0) {
     throw new E_BODYPARSER_INVALID_SIZE([JSON.stringify(size)])
   }
+  // The body parser is built for every request and reads the same four limits
+  // each time. Only the sizes that were accepted are kept, and the table is
+  // bounded: a size that fails is never stored.
+  if (READ.size >= READ_LIMIT) READ.clear()
+  READ.set(size, bytes)
   return bytes
 }
+
+const READ = new Map<string | number, number>()
+const READ_LIMIT = 64

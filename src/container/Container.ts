@@ -181,6 +181,13 @@ export class Container {
    * name they happen to share.
    */
   readonly #chain = new AsyncLocalStorage<ResolutionChain>()
+  /**
+   * Classes whose decorators and constructor were read and found to hold no
+   * dependency, so a request resolving one again (a middleware class is built
+   * for every request) skips four metadata lookups. Only what a class
+   * declares is kept: bindings, overrides and hooks are read every time.
+   */
+  readonly #dependencyFree = new WeakSet<abstract new (...args: never[]) => unknown>()
   /** binding key → conditional bindings, evaluated in registration order. */
   #conditionalBindings: Map<ServiceToken, ConditionalEntry[]> = new Map()
   /** Told about every resolution, when set (AdonisJS `useEmitter`). */
@@ -557,11 +564,15 @@ export class Container {
     if (this.#singletons.has(key)) return { value: this.#singletons.get(key) }
     if (this.#bindings.has(key) || typeof token !== 'function') return undefined
     if (runtimeValues !== undefined && runtimeValues.length > 0) return undefined
-    if (this.#resolvingHooks.has(key) || getServiceMetadata(token) !== undefined) return undefined
-    if (token.length > 0 || readContainerInjectionDeps(token) !== undefined) return undefined
-    const paramTypes: unknown = Reflect.getMetadata('design:paramtypes', token)
-    if (Array.isArray(paramTypes) && paramTypes.length > 0) return undefined
-    if (getInjectTokens(token).size > 0) return undefined
+    if (this.#resolvingHooks.has(key)) return undefined
+    if (!this.#dependencyFree.has(token)) {
+      if (getServiceMetadata(token) !== undefined) return undefined
+      if (token.length > 0 || readContainerInjectionDeps(token) !== undefined) return undefined
+      const paramTypes: unknown = Reflect.getMetadata('design:paramtypes', token)
+      if (Array.isArray(paramTypes) && paramTypes.length > 0) return undefined
+      if (getInjectTokens(token).size > 0) return undefined
+      this.#dependencyFree.add(token)
+    }
     const chain = openChain({
       ...(values === undefined ? {} : { values }),
       parent: token,

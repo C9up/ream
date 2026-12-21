@@ -544,16 +544,27 @@ export class Emitter {
    * failing subscriber must not silently cancel the rest of the reaction to an
    * event it does not own.
    */
-  async #dispatchListeners(
+  #dispatchListeners(
     event: EventKey,
     name: string,
     data: unknown,
     serial: boolean,
-  ): Promise<void> {
+  ): Promise<void> | undefined {
     // `onAny` listeners are not here: they subscribe through the native bus,
     // which delivers every matching event to them on its own.
-    const listeners = [...(this.#listeners.get(event)?.values() ?? [])]
-    if (listeners.length === 0) return
+    const registered = this.#listeners.get(event)
+    // Nothing listens, which is the usual state of the kernel's lifecycle
+    // events: no promise, so the caller does not wait a turn for nothing.
+    if (registered === undefined || registered.size === 0) return undefined
+    return this.#runListeners([...registered.values()], name, data, serial)
+  }
+
+  async #runListeners(
+    listeners: NormalizedListener[],
+    name: string,
+    data: unknown,
+    serial: boolean,
+  ): Promise<void> {
     const run = async (fn: NormalizedListener): Promise<void> => {
       try {
         await fn(data)
@@ -576,7 +587,8 @@ export class Emitter {
   async emitSerial(event: string, data: unknown): Promise<void> {
     this.#notifyTaps(event, data)
     if (this.#capture(event, data)) return
-    await this.#dispatchListeners(event, event, data, true)
+    const pending = this.#dispatchListeners(event, event, data, true)
+    if (pending !== undefined) await pending
     this.#publishToBus(event, data)
   }
 
@@ -594,7 +606,8 @@ export class Emitter {
   async emit(event: string, data: unknown): Promise<void> {
     this.#notifyTaps(event, data)
     if (this.#capture(event, data)) return
-    await this.#dispatchListeners(event, event, data, false)
+    const pending = this.#dispatchListeners(event, event, data, false)
+    if (pending !== undefined) await pending
     this.#publishToBus(event, data)
   }
 
@@ -658,7 +671,8 @@ export class Emitter {
     // the sibling listeners NOR suppress the cross-service `bus.emit` below:
     // the domain event already happened, so distributed subscribers must
     // still receive it. Failures surface on the `emitter:error` channel.
-    await this.#dispatchListeners(EventClass, name, event, true)
+    const pending = this.#dispatchListeners(EventClass, name, event, true)
+    if (pending !== undefined) await pending
 
     // Also push through EventBus, with the correlation id on the envelope as
     // for string events. Reached unconditionally: a listener failure above no

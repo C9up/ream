@@ -142,6 +142,37 @@ function headerBlock(headers: Dict): string {
   return block
 }
 
+/** What {@link answer} needs of the native server. */
+type Answerer = Pick<HyperServer, 'respond' | 'failRequest'>
+
+/**
+ * Run the handler and send what it returns. Whatever goes wrong, the request
+ * ends in a 500: a handler that throws or rejects, and an answer the native
+ * side refuses. The returned promise never rejects.
+ */
+async function answer(
+  server: Answerer,
+  id: number,
+  callback: (request: NativeRequest) => Promise<HttpKernelResponse>,
+  head: string,
+  body: string,
+  multipart: unknown,
+): Promise<void> {
+  try {
+    const response = await callback(new NativeRequest(head, body, multipart))
+    server.respond(
+      id,
+      response.status,
+      headerBlock(response.headers),
+      response.body,
+      response.streamId,
+      response.websocketId,
+    )
+  } catch {
+    server.failRequest(id)
+  }
+}
+
 /**
  * The native server with the handler contract the kernel uses: a function from
  * a request to a promise of a response. Every other method is the native one.
@@ -150,30 +181,7 @@ export function withRequestHandler(Native: typeof HyperServer) {
   return class extends Native {
     onRequest(callback: (request: NativeRequest) => Promise<HttpKernelResponse>): void {
       this.onNativeRequest((id, head, body, multipart) => {
-        let answer: Promise<HttpKernelResponse>
-        try {
-          answer = Promise.resolve(callback(new NativeRequest(head, body, multipart)))
-        } catch {
-          this.failRequest(id)
-          return
-        }
-        answer.then(
-          (response) => {
-            try {
-              this.respond(
-                id,
-                response.status,
-                headerBlock(response.headers),
-                response.body,
-                response.streamId,
-                response.websocketId,
-              )
-            } catch {
-              this.failRequest(id)
-            }
-          },
-          () => this.failRequest(id),
-        )
+        void answer(this, id, callback, head, body, multipart)
       })
     }
   }

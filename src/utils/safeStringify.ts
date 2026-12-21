@@ -13,8 +13,19 @@
  * Upstream reaches the same output through a fallback serializer
  * (safe-stable-stringify) that also sorts the keys of a payload holding a
  * cycle; key order here is always the object's own.
+ *
+ * A payload with neither is written by plain `JSON.stringify`, which is
+ * several times faster than a replacer called for every value: a BigInt or a
+ * cycle makes it throw, and only then does the replacer path below run. Both
+ * paths give the same text for what the first one accepts.
  */
 export function safeStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value)
+  } catch {
+    // A BigInt or a cycle, or a `toJSON` or getter that throws: the replacer
+    // path handles the first two and raises the same error again for the last.
+  }
   // The objects on the path from the root to the value being written. The
   // replacer's `this` is the holder of the current key: entries above it are
   // finished subtrees and leave the stack.
