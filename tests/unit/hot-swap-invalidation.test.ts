@@ -31,21 +31,19 @@ describe('hot-swap invalidation', () => {
     // would give it a private copy and the running application would never see
     // a swap happen.
     const key = Symbol.for('ream.dev.hotReloadCount')
-    const store = globalThis as unknown as Record<symbol, number | undefined>
-    expect(store[key]).toBe(hotReloadCount())
+    expect(Reflect.get(globalThis, key)).toBe(hotReloadCount())
   })
 
   it('reads as zero in a process that never loaded the hot entry', () => {
     // Which is what makes the kernel's check free in production: a number
     // compared against a constant.
     const key = Symbol.for('ream.dev.hotReloadCount')
-    const store = globalThis as unknown as Record<symbol, number | undefined>
-    const saved = store[key]
+    const saved: unknown = Reflect.get(globalThis, key)
     try {
-      store[key] = undefined
+      Reflect.set(globalThis, key, undefined)
       expect(hotReloadCount()).toBe(0)
     } finally {
-      store[key] = saved
+      Reflect.set(globalThis, key, saved)
     }
   })
 })

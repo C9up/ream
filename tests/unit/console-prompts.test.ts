@@ -1,3 +1,4 @@
+import { Socket } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 import { BaseCommand } from '../../src/console/BaseCommand.js'
 import { Kernel } from '../../src/console/Kernel.js'
@@ -9,6 +10,51 @@ const ARROW_DOWN = '\u001B[B'
 const SPACE = ' '
 const ESCAPE = '\u001B'
 
+/** Stdin on a terminal: an unconnected socket that agrees to raw mode. */
+class FakeInput extends Socket {
+  isTTY = true
+  isRaw = false
+
+  setRawMode(mode: boolean): this {
+    this.isRaw = mode
+    return this
+  }
+}
+
+/** Stdout on a terminal: keeps what is written instead of showing it. */
+class FakeOutput extends Socket {
+  readonly drawn: string[] = []
+  isTTY = true
+  columns = 80
+  rows = 24
+
+  override write(chunk: Uint8Array | string): boolean {
+    this.drawn.push(chunk.toString())
+    return true
+  }
+  clearLine(): boolean {
+    return true
+  }
+  clearScreenDown(): boolean {
+    return true
+  }
+  cursorTo(): boolean {
+    return true
+  }
+  moveCursor(): boolean {
+    return true
+  }
+  getColorDepth(): number {
+    return 1
+  }
+  hasColors(): boolean {
+    return false
+  }
+  getWindowSize(): [number, number] {
+    return [this.columns, this.rows]
+  }
+}
+
 /**
  * A keyboard and a screen, so a list can be driven without a terminal.
  *
@@ -16,36 +62,16 @@ const ESCAPE = '\u001B'
  * on — and a pipe throws when asked for it.
  */
 class FakeKeyboard {
-  readonly #listeners: Array<(chunk: string) => void> = []
-  readonly drawn: string[] = []
+  readonly stream = new FakeInput()
+  readonly output = new FakeOutput()
 
-  readonly stream = {
-    isTTY: true,
-    setRawMode: () => this.stream,
-    resume: () => this.stream,
-    pause: () => this.stream,
-    on: (event: string, listener: (chunk: string) => void) => {
-      if (event === 'data') this.#listeners.push(listener)
-      return this.stream
-    },
-    removeListener: (_event: string, listener: (chunk: string) => void) => {
-      const at = this.#listeners.indexOf(listener)
-      if (at !== -1) this.#listeners.splice(at, 1)
-      return this.stream
-    },
-  } as unknown as NodeJS.ReadStream
-
-  readonly output = {
-    write: (chunk: string) => {
-      this.drawn.push(chunk)
-      return true
-    },
-    columns: 80,
-  } as unknown as NodeJS.WriteStream
+  get drawn(): readonly string[] {
+    return this.output.drawn
+  }
 
   /** Send a key and let the loop react before the test looks. */
   async press(key: string): Promise<void> {
-    for (const listener of [...this.#listeners]) listener(key)
+    this.stream.emit('data', key)
     await new Promise((resolve) => setImmediate(resolve))
   }
 }

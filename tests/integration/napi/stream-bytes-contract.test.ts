@@ -11,6 +11,8 @@
 import { createRequire } from 'node:module'
 import { arch, platform } from 'node:process'
 import { describe, expect, it } from 'vitest'
+import type { HyperServer } from '../../../src/native/generated.js'
+import { defined } from '../../__helpers__/defined.js'
 
 const SUFFIX: Record<string, string> = {
   'linux-x64': 'linux-x64-gnu',
@@ -23,7 +25,7 @@ const SUFFIX: Record<string, string> = {
 const suffix = SUFFIX[`${platform}-${arch}`]
 const require_ = createRequire(import.meta.url)
 
-function loadNative(): { HyperServer?: { prototype: object } } | null {
+function loadNative(): { HyperServer?: typeof HyperServer } | null {
   if (!suffix) return null
   try {
     return require_(`../../../index.${suffix}.node`)
@@ -59,14 +61,8 @@ describeNative('HyperServer streaming contract', () => {
     // Existence is not enough: the method has to accept bytes and answer. A
     // server with no listener still owns a stream registry, which is what
     // register / write / close talk to.
-    const HyperServer = native?.HyperServer as unknown as new (
-      ...args: never[]
-    ) => {
-      registerStream(id: string): Promise<boolean>
-      writeStreamBytes(id: string, chunk: Uint8Array): Promise<boolean>
-      closeStream(id: string): Promise<boolean>
-    }
-    const server = new HyperServer()
+    const NativeServer = defined(native?.HyperServer, 'native HyperServer')
+    const server = new NativeServer()
 
     expect(await server.registerStream('contract-test')).toBe(true)
     // Bytes no UTF-8 decoder would survive — the reason this method exists.
@@ -79,10 +75,8 @@ describeNative('HyperServer streaming contract', () => {
   })
 
   it('answers false for a stream nobody registered', async () => {
-    const HyperServer = native?.HyperServer as unknown as new (
-      ...args: never[]
-    ) => { writeStreamBytes(id: string, chunk: Uint8Array): Promise<boolean> }
-    const server = new HyperServer()
+    const NativeServer = defined(native?.HyperServer, 'native HyperServer')
+    const server = new NativeServer()
 
     // This is the signal `response.stream()` reads to stop pumping a file into
     // a socket nobody is on.

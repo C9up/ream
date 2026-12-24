@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { HttpContext } from '../../src/http/HttpContext.js'
 import { RedirectBuilder } from '../../src/http/RedirectBuilder.js'
+import { Response } from '../../src/http/Response.js'
 
 interface ResponseSpy {
   status: number | undefined
@@ -10,20 +11,20 @@ interface ResponseSpy {
 
 function makeResponseFake() {
   const spy: ResponseSpy = { status: undefined, headers: {}, body: undefined }
-  const response = {
-    status(code: number) {
+  class SpyResponse extends Response {
+    override status(code: number): this {
       spy.status = code
-      return response
-    },
-    header(name: string, value: string) {
+      return this
+    }
+    override header(name: string, value: string): this {
       spy.headers[name] = value
-      return response
-    },
-    setBody(body: string) {
+      return this
+    }
+    override setBody(body: string): void {
       spy.body = body
-    },
-  } as unknown as ConstructorParameters<typeof RedirectBuilder>[0]
-  return { response, spy }
+    }
+  }
+  return { response: new SpyResponse(), spy }
 }
 
 describe('ream > RedirectBuilder > toPath', () => {

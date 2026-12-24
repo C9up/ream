@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Emitter } from '../../src/events/Emitter.js'
 import EventsProvider from '../../src/events/EventsProvider.js'
 import type { HttpKernelRequest, HttpKernelResponse } from '../../src/HttpKernel.js'
-import type { AppContext, ErrorEvent, HyperServerLike, ReamrcConfig } from '../../src/index.js'
+import type { ErrorEvent, HyperServerLike, ReamrcConfig } from '../../src/index.js'
 import { Ignitor, MigrationRegistry, Provider } from '../../src/index.js'
 
 class MockHyperServer implements HyperServerLike {
@@ -90,7 +90,7 @@ describe('ignitor > 4-phase lifecycle (AdonisJS-style)', () => {
       }
     }
     const rc: ReamrcConfig = {
-      providers: [async () => ({ default: DbProv as unknown as new (a: AppContext) => Provider })],
+      providers: [async () => ({ default: DbProv })],
       preloads: [
         async () => {
           log.push('preload:routes')

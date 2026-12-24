@@ -8,6 +8,7 @@ import type {
   SchedulerOptions,
 } from '../../src/index.js'
 import { MemoryLockBackend, Scheduler } from '../../src/index.js'
+import { bypassTypeCheck } from '../__helpers__/bypass-type-check.js'
 
 function buildNative(): NonNullable<SchedulerOptions['nativeModule']> {
   return {
@@ -20,7 +21,7 @@ function buildNative(): NonNullable<SchedulerOptions['nativeModule']> {
         return null
       }
     },
-  } as unknown as NonNullable<SchedulerOptions['nativeModule']>
+  }
 }
 
 /**
@@ -50,7 +51,7 @@ function build(
         return null
       }
     },
-  } as unknown as NonNullable<SchedulerOptions['nativeModule']>
+  }
   const scheduler = new Scheduler({
     nativeModule: native,
     lockBackend: opts.lockBackend,
@@ -226,7 +227,7 @@ describe('Scheduler observability', () => {
       () =>
         new Scheduler({
           nativeModule: buildNative(),
-          eventSink: {} as unknown as ScheduleEventSink,
+          eventSink: bypassTypeCheck<ScheduleEventSink>({}),
         }),
     ).toThrow(expect.objectContaining({ code: 'E_SCHEDULE_INVALID_EVENT_SINK' }))
   })
@@ -236,7 +237,7 @@ describe('Scheduler observability', () => {
       () =>
         new Scheduler({
           nativeModule: buildNative(),
-          errorReporter: 'not a function' as unknown as ErrorReporter,
+          errorReporter: bypassTypeCheck<ErrorReporter>('not a function'),
         }),
     ).toThrow(expect.objectContaining({ code: 'E_SCHEDULE_INVALID_ERROR_REPORTER' }))
   })
@@ -295,7 +296,7 @@ describe('Scheduler observability', () => {
             setImmediate(() => rej?.(new Error('thenable boom')))
           },
         }
-        return thenable as unknown as Promise<void>
+        return bypassTypeCheck<Promise<void>>(thenable)
       },
     }
     const { scheduler, registrations } = build({ eventSink: sink })

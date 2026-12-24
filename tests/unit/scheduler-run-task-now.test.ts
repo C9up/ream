@@ -20,7 +20,7 @@ function buildFakeNative(): NonNullable<SchedulerOptions['nativeModule']> {
         return null
       }
     },
-  } as unknown as NonNullable<SchedulerOptions['nativeModule']>
+  }
 }
 
 describe('Scheduler.runTaskNow', () => {

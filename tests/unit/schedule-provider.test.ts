@@ -1,13 +1,7 @@
 import 'reflect-metadata'
 import type { Exception } from '@c9up/flare'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type {
-  AppContext,
-  ScheduleInvocation,
-  Scheduler,
-  TaskInfo,
-  TaskOptions,
-} from '../../src/index.js'
+import type { AppContext, ScheduleInvocation, TaskInfo, TaskOptions } from '../../src/index.js'
 import {
   Container,
   clearServiceRegistry,
@@ -19,11 +13,22 @@ import {
 } from '../../src/index.js'
 import { defined } from '../__helpers__/defined.js'
 
+/** Stands in for the `.node` binary: a mock scheduler never reaches it. */
+class IdleNativeScheduler {
+  register(): void {}
+  unregister(): void {}
+  start(): void {}
+  stop(): void {}
+  nextRun(): number | null {
+    return null
+  }
+}
+
 /**
- * Minimal `Scheduler`-shaped mock. Implements only the methods the
+ * A `Scheduler` that registers nothing. Overrides the methods the
  * provider calls; records invocations so tests can inspect them.
  */
-class MockScheduler {
+class MockScheduler extends RealScheduler {
   registrations: Array<{
     name: string
     cronExpr: string
@@ -38,7 +43,11 @@ class MockScheduler {
   /** When set, register throws *only* at this index (0-based). */
   registerErrorAtIndex: number | null = null
 
-  register(
+  constructor() {
+    super({ nativeModule: { RustScheduler: IdleNativeScheduler } })
+  }
+
+  override register(
     name: string,
     cronExpr: string,
     callback: (payload: ScheduleInvocation) => void | Promise<void>,
@@ -54,19 +63,19 @@ class MockScheduler {
     }
     this.registrations.push({ name, cronExpr, callback, options })
   }
-  unregister(name: string): void {
+  override unregister(name: string): void {
     this.unregistrations.push(name)
   }
-  start(): void {
+  override start(): void {
     this.started++
   }
-  stop(): void {
+  override stop(): void {
     this.stopped++
   }
-  nextRun(_name: string): number | null {
+  override nextRun(_name: string): number | null {
     return null
   }
-  listTasks(): TaskInfo[] {
+  override listTasks(): TaskInfo[] {
     return []
   }
 }
@@ -98,7 +107,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     const container = new Container()
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(container), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     await provider.boot()
@@ -124,7 +133,7 @@ describe('ScheduleProvider > discovery + registration', () => {
 
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(new Container()), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
     await provider.boot()
 
@@ -150,7 +159,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     const container = new Container()
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(container), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     const makeSpy = vi.spyOn(container, 'make')
@@ -179,7 +188,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     scheduler.registerError = new errors.E_SCHEDULER_INVALID_CRON(['Expected 5 fields, got 4'])
     scheduler.registerError.help = 'Standard cron format has 5 fields'
     const provider = new ScheduleProvider(buildApp(container), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     await expect(provider.boot()).rejects.toMatchObject({
@@ -193,7 +202,7 @@ describe('ScheduleProvider > discovery + registration', () => {
   it('ready() forwards to scheduler.start, and start() does not', async () => {
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(new Container()), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     // The ticker waits for ready(): `app/modules/**` is auto-loaded at the end
@@ -208,7 +217,7 @@ describe('ScheduleProvider > discovery + registration', () => {
   it('shutdown() calls scheduler.stop', async () => {
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(new Container()), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     await provider.shutdown()
@@ -247,9 +256,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     }
 
     const realScheduler = new RealScheduler({
-      nativeModule: fakeNative as unknown as NonNullable<
-        ConstructorParameters<typeof RealScheduler>[0]
-      >['nativeModule'],
+      nativeModule: fakeNative,
     })
     const container = new Container()
     const provider = new ScheduleProvider(buildApp(container), { scheduler: realScheduler })
@@ -276,7 +283,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     const container = new Container()
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(container), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
     await provider.boot()
     expect(scheduler.registrations).toHaveLength(0)
@@ -293,7 +300,7 @@ describe('ScheduleProvider > discovery + registration', () => {
 
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(new Container()), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     await provider.boot()
@@ -322,7 +329,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     scheduler.registerErrorAtIndex = 2
 
     const provider = new ScheduleProvider(buildApp(new Container()), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     await expect(provider.boot()).rejects.toMatchObject({ code: 'E_SCHEDULE_INVALID_CRON' })
@@ -348,10 +355,10 @@ describe('ScheduleProvider > discovery + registration', () => {
       'run',
       defined(Object.getOwnPropertyDescriptor(Anon.prototype, 'run')),
     )
-    Service()(Anon as unknown as new () => object)
+    Service()(Anon)
 
     const provider = new ScheduleProvider(buildApp(new Container()), {
-      scheduler: new MockScheduler() as unknown as Scheduler,
+      scheduler: new MockScheduler(),
     })
 
     await expect(provider.boot()).rejects.toMatchObject({
@@ -363,7 +370,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     const container = new Container()
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(container), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
     provider.register()
     const resolved = await container.resolve<unknown>('scheduler')
@@ -375,7 +382,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     const container = new Container()
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(buildApp(container), {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
     provider.register()
     expect(() => provider.register()).not.toThrow()
@@ -385,10 +392,10 @@ describe('ScheduleProvider > discovery + registration', () => {
   it('register() throws E_SCHEDULE_PROVIDER_ALREADY_REGISTERED when a different provider claimed the token first', () => {
     const container = new Container()
     const providerA = new ScheduleProvider(buildApp(container), {
-      scheduler: new MockScheduler() as unknown as Scheduler,
+      scheduler: new MockScheduler(),
     })
     const providerB = new ScheduleProvider(buildApp(container), {
-      scheduler: new MockScheduler() as unknown as Scheduler,
+      scheduler: new MockScheduler(),
     })
     providerA.register()
     expect(() => providerB.register()).toThrow(
@@ -411,7 +418,7 @@ describe('ScheduleProvider > discovery + registration', () => {
     )
 
     const provider = new ScheduleProvider(buildApp(new Container()), {
-      scheduler: new MockScheduler() as unknown as Scheduler,
+      scheduler: new MockScheduler(),
     })
 
     await expect(provider.boot()).rejects.toMatchObject({
@@ -430,7 +437,7 @@ describe('ScheduleProvider > a task declared after boot', () => {
     const app = buildApp(container)
     const scheduler = new MockScheduler()
     const provider = new ScheduleProvider(app, {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
 
     provider.register()
@@ -466,7 +473,7 @@ describe('ScheduleProvider > a task declared after boot', () => {
     void Billing
 
     const provider = new ScheduleProvider(app, {
-      scheduler: scheduler as unknown as Scheduler,
+      scheduler,
     })
     provider.register()
     await provider.boot()

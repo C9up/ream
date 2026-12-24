@@ -12,7 +12,7 @@ function buildApp(scheduler?: SchedulerConfig, container = new Container()): App
       get: (key: string) => (key === 'scheduler' ? scheduler : undefined),
       set: () => {},
     },
-  } as unknown as AppContext
+  }
 }
 
 describe('ScheduleProvider > config/scheduler.ts', () => {

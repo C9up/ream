@@ -143,7 +143,7 @@ describeIfNetwork('Response.stream over a real server', () => {
 
     server.onRequest(async () => {
       const res = new Response()
-      res.setStreamBackend(server as unknown as never)
+      res.setStreamBackend(server)
       res.header('content-type', 'application/octet-stream')
       await res.stream(Readable.from([payload]))
       await res.finish()

@@ -28,10 +28,12 @@ describe('Scheduler (wrapper)', () => {
     const scheduler = new Scheduler({
       nativeModule: {
         RustScheduler: class {
-          constructor() {
-            Object.assign(this, native)
-          }
-        } as unknown as { new (): typeof native },
+          register = native.register
+          unregister = native.unregister
+          start = native.start
+          stop = native.stop
+          nextRun = native.nextRun
+        },
       },
     })
     return { native, scheduler }

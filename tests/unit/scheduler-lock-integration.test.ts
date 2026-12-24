@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { LockBackend, ScheduleInvocation, SchedulerOptions } from '../../src/index.js'
 import { MemoryLockBackend, Scheduler } from '../../src/index.js'
+import { bypassTypeCheck } from '../__helpers__/bypass-type-check.js'
 
 /**
  * Shared factory for a fake native module. Each test gets its own
@@ -17,7 +18,7 @@ function buildNative(): NonNullable<SchedulerOptions['nativeModule']> {
         return null
       }
     },
-  } as unknown as NonNullable<SchedulerOptions['nativeModule']>
+  }
 }
 
 /**
@@ -44,7 +45,7 @@ function build(
         return null
       }
     },
-  } as unknown as NonNullable<SchedulerOptions['nativeModule']>
+  }
   const scheduler = new Scheduler({ nativeModule: native, ...opts })
   return { scheduler, registrations }
 }
@@ -227,7 +228,7 @@ describe('Scheduler lock integration', () => {
       () =>
         new Scheduler({
           nativeModule: buildNative(),
-          lockBackend: {} as unknown as LockBackend,
+          lockBackend: bypassTypeCheck<LockBackend>({}),
         }),
     ).toThrow(expect.objectContaining({ code: 'E_SCHEDULE_INVALID_LOCK_BACKEND' }))
   })
@@ -256,7 +257,7 @@ describe('Scheduler lock integration', () => {
           return null
         }
       },
-    } as unknown as NonNullable<SchedulerOptions['nativeModule']>
+    }
     let stored: ((p: ScheduleInvocation) => Promise<void>) | undefined
     const scheduler = new Scheduler({
       nativeModule: native,
