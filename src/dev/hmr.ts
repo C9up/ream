@@ -24,27 +24,19 @@ export const HMR_PATH = '/__ream/hmr'
  */
 const BOOT_ID = `${process.pid}-${Date.now().toString(36)}`
 
-/** Bumped by `@c9up/ream/hot` every time it swaps a module. */
-const COUNTER = Symbol.for('ream.dev.hotReloadCount')
-
-interface CounterHolder {
-  [COUNTER]?: number
-}
-
 /**
+ * Bumped by `@c9up/ream/hot` every time it swaps a module.
+ *
  * A module-level variable would not do: `@c9up/ream/hot` is loaded through a
  * different module graph than the running application (it is an `--import`
  * entry), so the two would each hold their own copy. A well-known symbol on
  * `globalThis` is the one place both can see.
  */
-function holder(): CounterHolder {
-  return globalThis as unknown as CounterHolder
-}
+const COUNTER = Symbol.for('ream.dev.hotReloadCount')
 
 /** Called by the hot entry when it swapped a module. */
 export function hotReloadHappened(): void {
-  const store = holder()
-  store[COUNTER] = (store[COUNTER] ?? 0) + 1
+  Reflect.set(globalThis, COUNTER, hotReloadCount() + 1)
   notifyClients()
 }
 
@@ -152,7 +144,8 @@ export function hotLoaderActive(): boolean {
 
 /** How many hot swaps this process has seen. */
 export function hotReloadCount(): number {
-  return holder()[COUNTER] ?? 0
+  const count: unknown = Reflect.get(globalThis, COUNTER)
+  return typeof count === 'number' ? count : 0
 }
 
 /**
