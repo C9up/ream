@@ -13,7 +13,7 @@
 
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { arch, platform } from 'node:process'
+import { arch, platform, versions } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import {
   E_REAM_NAPI_LOAD_FAILED,
@@ -156,10 +156,24 @@ function muslHint(suffix: string): string {
     : ''
 }
 
+/** The oldest Node major the platform packages accept: `engines.node` of `@c9up/ream`. */
+const MIN_NODE_MAJOR = 24
+
+/**
+ * The platform packages are optional dependencies with an `engines` range: on
+ * an older Node the package manager skips them without a word, and installing
+ * them again changes nothing. Name the real reason, ahead of the other fixes.
+ */
+function nodeVersionHint(): string {
+  return Number.parseInt(versions.node, 10) < MIN_NODE_MAJOR
+    ? `Node ${versions.node} detected: the native binaries require Node ${MIN_NODE_MAJOR} or later, and the package manager silently skips them on an older one. Upgrade Node, then reinstall the dependencies. `
+    : ''
+}
+
 /** What to do about a binary found nowhere, phrased for whoever has to fix it. */
 function notFoundHelp(platformPackage: string, suffix: string, hint: string | undefined): string {
   return (
-    `Install ${platformPackage} at the exact version of @c9up/ream: it is the optional dependency that carries the ${suffix} binaries, ` +
+    `${nodeVersionHint()}Install ${platformPackage} at the exact version of @c9up/ream: it is the optional dependency that carries the ${suffix} binaries, ` +
     'and an install that omits optional dependencies (--no-optional, --omit=optional) skips it. ' +
     `${hint ?? `In a checkout of ream, build them instead: ${BUILD_COMMAND}.`}${muslHint(suffix)}`
   )
