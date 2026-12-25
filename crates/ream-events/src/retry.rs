@@ -43,6 +43,14 @@ impl RetryConfig {
 /// Handler that can fail — returns Result<(), String>.
 pub type FallibleHandler = Arc<dyn Fn(Event) -> Result<(), String> + Send + Sync>;
 
+/// Record the event's status in the store. A store failure is logged, never
+/// returned: it must not change the outcome of a handler that already ran.
+fn record_status(store: &Arc<dyn EventStore>, event: &Event, status: EventStatus) {
+    if let Err(e) = store.ack(&event.id, status) {
+        eprintln!("[events] store ack failed for '{}': {}", event.id, e);
+    }
+}
+
 /// Execute a handler with retry logic.
 /// Catches panics. On final failure, stores as Failed and returns the error.
 ///
@@ -59,9 +67,9 @@ pub async fn execute_with_retry(
         // Update status to Processing (first attempt) or Retrying
         if let Some(store) = store {
             if attempt == 0 {
-                let _ = store.ack(&event.id, EventStatus::Processing);
+                record_status(store, event, EventStatus::Processing);
             } else {
-                let _ = store.ack(&event.id, EventStatus::Retrying { attempt });
+                record_status(store, event, EventStatus::Retrying { attempt });
             }
         }
 
@@ -73,7 +81,7 @@ pub async fn execute_with_retry(
         match result {
             Ok(Ok(())) => {
                 if let Some(store) = store {
-                    let _ = store.ack(&event.id, EventStatus::Success);
+                    record_status(store, event, EventStatus::Success);
                 }
                 return Ok(());
             }
@@ -93,8 +101,9 @@ pub async fn execute_with_retry(
 
     // All retries exhausted — mark as failed (dead letter queue)
     if let Some(store) = store {
-        let _ = store.ack(
-            &event.id,
+        record_status(
+            store,
+            event,
             EventStatus::Failed {
                 error: last_error.clone(),
                 severity: "error".to_string(),
@@ -123,8 +132,9 @@ pub fn create_error_event(original_event: &Event, error: &str, severity: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::MemoryStore;
+    use crate::store::{MemoryStore, TrackedEvent};
     use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Mutex;
 
     #[test]
     fn test_retry_config_delay() {
@@ -237,6 +247,97 @@ mod tests {
         assert!(matches!(tracked.status, EventStatus::Failed { .. }));
         let failed = store.get_failed();
         assert_eq!(failed.len(), 1);
+    }
+
+    /// A store whose every `ack` fails, keeping the statuses it was given.
+    #[derive(Default)]
+    struct FailingStore {
+        acks: Mutex<Vec<EventStatus>>,
+    }
+
+    impl EventStore for FailingStore {
+        fn push(&self, _event: Event, _max_retries: u8) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn ack(&self, _event_id: &str, status: EventStatus) -> Result<(), String> {
+            self.acks.lock().unwrap().push(status);
+            Err("connection lost".to_string())
+        }
+
+        fn get_pending(&self) -> Vec<TrackedEvent> {
+            Vec::new()
+        }
+
+        fn get_failed(&self) -> Vec<TrackedEvent> {
+            Vec::new()
+        }
+
+        fn get(&self, _event_id: &str) -> Option<TrackedEvent> {
+            None
+        }
+
+        fn count(&self) -> usize {
+            0
+        }
+    }
+
+    #[tokio::test]
+    async fn test_store_failure_keeps_handler_success() {
+        let calls = Arc::new(AtomicU8::new(0));
+        let c = calls.clone();
+        let handler: FallibleHandler = Arc::new(move |_| {
+            c.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+        let store = Arc::new(FailingStore::default());
+
+        let result = execute_with_retry(
+            &handler,
+            &Event::new("test", "{}"),
+            &RetryConfig::default(),
+            Some(&(store.clone() as Arc<dyn EventStore>)),
+        )
+        .await;
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *store.acks.lock().unwrap(),
+            [EventStatus::Processing, EventStatus::Success]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_store_failure_keeps_handler_error() {
+        let handler: FallibleHandler = Arc::new(|_| Err("permanent failure".to_string()));
+        let config = RetryConfig {
+            max_retries: 1,
+            base_delay_ms: 1,
+            max_delay_ms: 10,
+        };
+        let store = Arc::new(FailingStore::default());
+
+        let result = execute_with_retry(
+            &handler,
+            &Event::new("test", "{}"),
+            &config,
+            Some(&(store.clone() as Arc<dyn EventStore>)),
+        )
+        .await;
+
+        assert_eq!(result, Err("permanent failure".to_string()));
+        assert_eq!(
+            *store.acks.lock().unwrap(),
+            [
+                EventStatus::Processing,
+                EventStatus::Retrying { attempt: 1 },
+                EventStatus::Failed {
+                    error: "permanent failure".to_string(),
+                    severity: "error".to_string(),
+                },
+            ]
+        );
     }
 
     #[tokio::test]
