@@ -6,6 +6,7 @@
  * case runs on any host and never touches a real binary.
  */
 
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const HOST = { platform: 'linux', arch: 'x64', suffix: 'linux-x64-gnu' }
@@ -27,14 +28,18 @@ class HyperServer {
 /** Load ream's loader with `require` running `load` for every id it asks for. */
 async function withRequire(
   load: (id: string) => unknown,
-  host: { platform: string; arch: string } = HOST,
+  host: { platform: string; arch: string; node?: string } = HOST,
 ) {
   vi.resetModules()
-  vi.doMock('node:process', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('node:process')>()),
-    platform: host.platform,
-    arch: host.arch,
-  }))
+  vi.doMock('node:process', async (importOriginal) => {
+    const original = await importOriginal<typeof import('node:process')>()
+    return {
+      ...original,
+      platform: host.platform,
+      arch: host.arch,
+      versions: { ...original.versions, node: host.node ?? '24.0.0' },
+    }
+  })
   vi.doMock('node:module', async (importOriginal) => ({
     ...(await importOriginal<typeof import('node:module')>()),
     createRequire: () => load,
@@ -114,6 +119,51 @@ describe('napi-loader > the local build, then the platform package', () => {
         'and an install that omits optional dependencies (--no-optional, --omit=optional) skips it. ' +
         'In a checkout of ream, build them instead: pnpm --filter @c9up/ream build:napi. ' +
         'If you are on Alpine/musl, note the prebuilt Linux binaries target glibc — musl is not a supported target.',
+    )
+  })
+
+  it('names the Node version first when it is too old for the platform package', async () => {
+    const { loader } = await withRequire(
+      (id) => {
+        throw notFound(id)
+      },
+      { ...HOST, node: '22.24.0' },
+    )
+
+    const error = thrownBy(() =>
+      loader.loadNapi({ binaryName: 'index', callerMetaUrl: import.meta.url }),
+    )
+
+    expect(error).toHaveProperty(
+      'help',
+      expect.stringMatching(
+        /^Node 22\.24\.0 detected: the native binaries require Node 24 or later, .* Upgrade Node, then reinstall the dependencies\. Install @c9up\/ream-linux-x64-gnu /,
+      ),
+    )
+  })
+
+  it('asks for the Node version package.json declares', async () => {
+    const manifest = readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+    const major = Number(/"node": ">=(\d+)\./.exec(manifest)?.[1])
+    const helpOn = async (node: string) => {
+      const { loader } = await withRequire(
+        (id) => {
+          throw notFound(id)
+        },
+        { ...HOST, node },
+      )
+      return thrownBy(() =>
+        loader.loadNapi({ binaryName: 'index', callerMetaUrl: import.meta.url }),
+      )
+    }
+
+    expect(await helpOn(`${major - 1}.9.0`)).toHaveProperty(
+      'help',
+      expect.stringContaining(`require Node ${major} or later`),
+    )
+    expect(await helpOn(`${major}.0.0`)).toHaveProperty(
+      'help',
+      expect.not.stringContaining('detected'),
     )
   })
 
