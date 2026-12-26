@@ -264,15 +264,11 @@ export class OpenApiGenerator {
     const properties: Record<string, unknown> = {}
     const required: string[] = []
 
-    for (const [field, chainRaw] of Object.entries(schema)) {
-      const chain = chainRaw as {
-        rules?: ReadonlyArray<{ name: string; param?: number }>
-        isOptionalField?: boolean
-      }
+    for (const [field, chain] of Object.entries(schema)) {
       let type = 'string'
       const constraints: Record<string, unknown> = {}
 
-      for (const rule of chain.rules ?? []) {
+      for (const rule of rulesOf(chain)) {
         if (rule.name === 'string') type = 'string'
         else if (rule.name === 'number') type = 'number'
         else if (rule.name === 'boolean') type = 'boolean'
@@ -287,7 +283,7 @@ export class OpenApiGenerator {
       }
 
       properties[field] = { type, ...constraints }
-      if (!chain.isOptionalField) required.push(field)
+      if (!readField(chain, 'isOptionalField')) required.push(field)
     }
 
     return {
@@ -301,6 +297,23 @@ export class OpenApiGenerator {
   #getRoutes(): RouteDefinition[] {
     return this.#router.getRoutes()
   }
+}
+
+/** `value`'s `name`, or undefined when `value` is not an object. */
+function readField(value: unknown, name: string): unknown {
+  return typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined
+}
+
+/** The rules a chain declares, with the numeric parameter of those that have one. */
+function rulesOf(chain: unknown): Array<{ name: string; param?: number }> {
+  const rules = readField(chain, 'rules')
+  if (!Array.isArray(rules)) return []
+  return rules.flatMap((rule: unknown) => {
+    const name = readField(rule, 'name')
+    const param = readField(rule, 'param')
+    if (typeof name !== 'string') return []
+    return [typeof param === 'number' ? { name, param } : { name }]
+  })
 }
 
 /** A validator that can describe its own shape as JSON Schema. */

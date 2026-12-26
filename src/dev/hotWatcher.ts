@@ -223,8 +223,8 @@ function isDirectory(path: string): boolean {
 
 /** ENOENT and friends: the path is simply not there, which is not a failure. */
 function isMissing(error: unknown): boolean {
-  const code = (error as { code?: unknown }).code
-  return code === 'ENOENT' || code === 'ENOTDIR'
+  if (typeof error !== 'object' || error === null || !('code' in error)) return false
+  return error.code === 'ENOENT' || error.code === 'ENOTDIR'
 }
 
 function describe(error: unknown): string {

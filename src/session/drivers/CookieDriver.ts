@@ -1,4 +1,5 @@
 import { E_SESSION_MISSING_SECRET } from '../../errors/codes.js'
+import { isPlainObject } from '../../helpers/is.js'
 import { CookieSigner } from '../../security/CookieSigner.js'
 import type { SessionDriver } from '../Session.js'
 
@@ -34,7 +35,8 @@ export class CookieDriver implements SessionDriver {
     const decrypted = this.#signer.decrypt(sessionId, this.#purpose)
     if (typeof decrypted !== 'string') return null
     try {
-      return JSON.parse(decrypted)
+      const parsed: unknown = JSON.parse(decrypted)
+      return isPlainObject(parsed) ? parsed : null
     } catch {
       return null
     }

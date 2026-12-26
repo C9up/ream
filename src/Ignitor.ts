@@ -321,9 +321,8 @@ export function defineConfig(config: ReamrcConfig): ReamrcConfig {
   // doing nothing, and the run behaves as if it had never been written. Say so
   // instead, and list what the block does accept — which is also the answer to
   // "then where did my option go".
-  const unknown = Object.keys(config.tests ?? {}).filter(
-    (key) => !TESTS_OPTIONS.includes(key as (typeof TESTS_OPTIONS)[number]),
-  )
+  const accepted: readonly string[] = TESTS_OPTIONS
+  const unknown = Object.keys(config.tests ?? {}).filter((key) => !accepted.includes(key))
   if (unknown.length > 0) {
     throw Object.assign(new E_REAMRC_UNKNOWN_OPTION([unknown.map((k) => `\`${k}\``).join(', ')]), {
       help: `The \`tests\` block accepts: ${TESTS_OPTIONS.join(', ')}. An option removed between versions is gone from the rc file too — the runner is configured in the bootstrap module now.`,
@@ -1875,12 +1874,17 @@ interface ConsoleCommandKernel {
  * A module that enumerates its own commands — the shape AdonisJS packages ship
  * and the one `CommandLoader` already describes.
  */
+function isCommandLoader(mod: unknown): mod is CommandLoader {
+  return (
+    typeof mod === 'object' &&
+    mod !== null &&
+    typeof Reflect.get(mod, 'getMetaData') === 'function' &&
+    typeof Reflect.get(mod, 'getCommand') === 'function'
+  )
+}
+
 function loaderOf(mod: unknown): CommandLoader | undefined {
-  if (typeof mod !== 'object' || mod === null) return undefined
-  const getMetaData = Reflect.get(mod, 'getMetaData')
-  const getCommand = Reflect.get(mod, 'getCommand')
-  if (typeof getMetaData !== 'function' || typeof getCommand !== 'function') return undefined
-  return mod as CommandLoader
+  return isCommandLoader(mod) ? mod : undefined
 }
 
 function commandOf(mod: unknown): CommandClass | undefined {

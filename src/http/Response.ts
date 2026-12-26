@@ -104,7 +104,7 @@ export function unpackCookieValue(raw: string): unknown {
     const decoded = Buffer.from(raw, 'base64url').toString('utf8')
     const parsed: unknown = JSON.parse(decoded)
     if (typeof parsed === 'object' && parsed !== null && 'message' in parsed) {
-      return (parsed as { message: unknown }).message
+      return parsed.message
     }
     return raw
   } catch {

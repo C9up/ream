@@ -15,18 +15,16 @@ export async function safeTiming<T>(
   const startedAt = performance.now()
   let returnEarly = false
 
-  let result: T | undefined
-  let caught: unknown
-  let threw = false
+  let outcome: { ok: true; value: T } | { ok: false; error: unknown }
   try {
-    result = await callback({
+    const value = await callback({
       returnEarly() {
         returnEarly = true
       },
     })
+    outcome = { ok: true, value }
   } catch (error) {
-    caught = error
-    threw = true
+    outcome = { ok: false, error }
   }
 
   // The floor applies to the failing path too: an error that comes back faster
@@ -38,8 +36,6 @@ export async function safeTiming<T>(
     }
   }
 
-  if (threw) throw caught
-  // `result` is assigned whenever the callback returned, and we rethrew above
-  // when it did not.
-  return result as T
+  if (!outcome.ok) throw outcome.error
+  return outcome.value
 }

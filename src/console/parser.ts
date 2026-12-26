@@ -103,7 +103,8 @@ export function parseArgv(argv: readonly string[], options: ParseOptions = {}): 
   let sawTerminator = false
 
   for (let i = 0; i < argv.length; i++) {
-    const token = argv[i] as string
+    const token = argv[i]
+    if (token === undefined) continue
 
     if (sawTerminator) {
       positionals.push(token)

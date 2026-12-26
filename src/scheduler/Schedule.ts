@@ -82,7 +82,12 @@ export function Schedule(cronExpr: string, options: TaskOptions = {}): MethodDec
       )
     }
 
-    const ctor = target.constructor as Constructor
+    const ctor: unknown = target.constructor
+    if (!isClass(ctor)) {
+      throw new E_SCHEDULE_INVALID_TARGET([
+        `@Schedule needs a class, and '${String(propertyKey)}' does not belong to one`,
+      ])
+    }
     // getOwnMetadata — do NOT walk the prototype chain. A subclass must
     // not mutate the base class's shared array; each class owns its own
     // schedule list. Matches the convention in decorators/Service.ts.
@@ -90,6 +95,10 @@ export function Schedule(cronExpr: string, options: TaskOptions = {}): MethodDec
     existing.push({ cronExpr, timezone: options.timezone, methodName: propertyKey, target: ctor })
     Reflect.defineMetadata(SCHEDULE_METADATA_KEY, existing, ctor)
   }
+}
+
+function isClass(value: unknown): value is Constructor {
+  return typeof value === 'function' && value.prototype !== undefined
 }
 
 /**

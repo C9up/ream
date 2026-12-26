@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { E_SESSION_FILE_LOCKED } from '../../errors/codes.js'
+import { isPlainObject } from '../../helpers/is.js'
 import type { SessionDriver } from '../Session.js'
 
 /**
@@ -69,13 +70,12 @@ export class FileDriver implements SessionDriver {
     }
     try {
       const parsed: unknown = JSON.parse(raw)
-      if (typeof parsed !== 'object' || parsed === null) return null
-      const entry = parsed as { expiresAt?: number; data?: Record<string, unknown> }
-      if (typeof entry.expiresAt === 'number' && entry.expiresAt < Date.now()) {
+      if (!isPlainObject(parsed)) return null
+      if (typeof parsed.expiresAt === 'number' && parsed.expiresAt < Date.now()) {
         await drop()
         return null
       }
-      return entry.data ?? {}
+      return isPlainObject(parsed.data) ? parsed.data : {}
     } catch {
       // A truncated or hand-edited file is a session we cannot trust; treat it
       // as absent rather than handing a half-parsed object to the app.

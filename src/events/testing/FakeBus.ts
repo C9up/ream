@@ -318,8 +318,7 @@ function parseEmitData(data: string): ParsedHeader {
 }
 
 function readStringField(source: object, key: string): string | undefined {
-  const record = source as Record<string, unknown>
-  const value = record[key]
+  const value: unknown = Reflect.get(source, key)
   return typeof value === 'string' ? value : undefined
 }
 

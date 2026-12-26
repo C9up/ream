@@ -214,9 +214,9 @@ export interface RouteInfo {
  * the pattern, the way AdonisJS matches `route.handler.reference`.
  */
 function controllerReference(route: RouteInfo): string | undefined {
-  const controller = route.controller as { name?: string } | undefined
-  if (!controller?.name || !route.action) return undefined
-  return `${controller.name}.${route.action}`
+  if (!route.controller || !route.action) return undefined
+  const name: unknown = Reflect.get(route.controller, 'name')
+  return typeof name === 'string' && name !== '' ? `${name}.${route.action}` : undefined
 }
 
 /** Ambient per-request context store (AdonisJS `HttpContext` ALS accessor). */

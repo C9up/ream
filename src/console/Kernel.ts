@@ -1081,8 +1081,8 @@ export class Kernel {
     const rest: string[] = [...argv]
 
     while (rest.length > 0) {
-      const token = rest[0] as string
-      if (token === '--' || !token.startsWith('-')) break
+      const token = rest[0]
+      if (token === undefined || token === '--' || !token.startsWith('-')) break
 
       const name = token.replace(/^--?(no-)?/, '').split('=')[0] ?? ''
       const meta = this.#globalFlags.find(
@@ -1090,11 +1090,19 @@ export class Kernel {
       )
       if (meta === undefined) break
 
-      leading.push(rest.shift() as string)
+      leading.push(token)
+      rest.shift()
       // A value-taking flag written apart from its value takes the next token
       // with it, or the value would be read as the command name.
-      if (meta.type !== 'boolean' && !token.includes('=') && rest[1] !== undefined) {
-        leading.push(rest.shift() as string)
+      const value = rest[0]
+      if (
+        meta.type !== 'boolean' &&
+        !token.includes('=') &&
+        value !== undefined &&
+        rest[1] !== undefined
+      ) {
+        leading.push(value)
+        rest.shift()
       }
     }
 
@@ -1315,7 +1323,7 @@ function tokeniseExpansion(expansion: string): string[] {
   let started = false
 
   for (let i = 0; i < expansion.length; i++) {
-    const char = expansion[i] as string
+    const char = expansion.charAt(i)
 
     if (char === '\\' && i + 1 < expansion.length) {
       current += expansion[++i]

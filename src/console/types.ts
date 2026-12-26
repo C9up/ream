@@ -286,10 +286,11 @@ export interface CommandClass {
 /** Narrowing guard used by the kernel when loading modules. */
 export function isCommandClass(value: unknown): value is CommandClass {
   if (typeof value !== 'function') return false
-  const candidate = value as Partial<CommandClass>
   return (
-    typeof candidate.commandName === 'string' &&
-    candidate.commandName.length > 0 &&
-    typeof candidate.description === 'string'
+    'commandName' in value &&
+    typeof value.commandName === 'string' &&
+    value.commandName.length > 0 &&
+    'description' in value &&
+    typeof value.description === 'string'
   )
 }

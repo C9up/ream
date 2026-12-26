@@ -43,7 +43,7 @@ export class StaticProvider extends Provider {
   override async start(): Promise<void> {
     // `?? {}` rather than a default argument: a host may supply its own
     // ConfigReader, and not every implementation honours the second parameter.
-    const config = this.app.config.get<StaticConfig>('static') ?? ({} as StaticConfig)
+    const config = this.app.config.get<Partial<StaticConfig>>('static') ?? {}
 
     // Registering the provider is the whole opt-in, as it is upstream: there,
     // `node ace configure @adonisjs/static` adds the provider AND the

@@ -86,14 +86,14 @@ export class Profiler {
     // A request that threw is the profile you most want to look at, so it is
     // recorded like any other and the error is re-thrown afterwards. Losing it
     // here would mean the profiler goes quiet exactly when something broke.
-    let result: T | undefined
-    let thrown: unknown
-    let failed = false
+    let outcome: { ok: true; result: T } | { ok: false; error: unknown }
     try {
-      result = await this.#storage.run(active, () => work(active.scope))
+      outcome = {
+        ok: true,
+        result: await this.#storage.run(active, () => work(active.scope)),
+      }
     } catch (error) {
-      thrown = error
-      failed = true
+      outcome = { ok: false, error }
       recordException(active, error)
     }
 
@@ -102,7 +102,7 @@ export class Profiler {
       time: startedAt,
       method: request.method,
       url: request.url,
-      status: safeStatus(describe, thrown),
+      status: safeStatus(describe, outcome.ok ? undefined : outcome.error),
       duration: performance.now() - started,
       data: {},
     }
@@ -118,9 +118,8 @@ export class Profiler {
       }
     }
     this.#store.save(profile)
-    if (failed) throw thrown
-    // Only reachable when the work resolved, which is when `result` is set.
-    return { result: result as T, token }
+    if (!outcome.ok) throw outcome.error
+    return { result: outcome.result, token }
   }
 
   /**

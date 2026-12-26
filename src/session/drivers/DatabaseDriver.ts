@@ -2,6 +2,7 @@ import {
   E_SESSION_INVALID_GC_PROBABILITY,
   E_SESSION_INVALID_TABLE_NAME,
 } from '../../errors/codes.js'
+import { isPlainObject } from '../../helpers/is.js'
 import type { SessionDriverWithTagging, TaggedSession } from '../Session.js'
 
 /**
@@ -215,7 +216,7 @@ export class DatabaseDriver implements SessionDriverWithTagging {
 function parseData(raw: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(raw)
-    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {}
+    return isPlainObject(parsed) ? parsed : {}
   } catch {
     return {}
   }

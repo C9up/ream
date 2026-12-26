@@ -93,18 +93,26 @@ const restartFiles = new Set(
  */
 async function readReloadPatterns(): Promise<string[]> {
   try {
-    const rc = (await import(pathToFileURL(resolvePath(root, 'reamrc.ts')).href)) as {
-      default?: { metaFiles?: Array<{ pattern?: unknown; reloadServer?: unknown }> }
-    }
-    return (rc.default?.metaFiles ?? [])
-      .filter((entry) => entry.reloadServer === true && typeof entry.pattern === 'string')
-      .map((entry) => String(entry.pattern))
+    const rc: unknown = await import(pathToFileURL(resolvePath(root, 'reamrc.ts')).href)
+    const metaFiles = readField(readField(rc, 'default'), 'metaFiles')
+    if (!Array.isArray(metaFiles)) return []
+    return metaFiles.flatMap((entry: unknown) => {
+      const pattern = readField(entry, 'pattern')
+      return readField(entry, 'reloadServer') === true && typeof pattern === 'string'
+        ? [pattern]
+        : []
+    })
   } catch {
     // No rc file, or one that does not load. The server itself reports a broken
     // rc far more clearly than the loader could, and a dev server that refuses
     // to start because of a watch list helps nobody.
     return []
   }
+}
+
+/** `value`'s `name`, or undefined when `value` is not an object. */
+function readField(value: unknown, name: string): unknown {
+  return typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined
 }
 
 const reloadPatterns = await readReloadPatterns()

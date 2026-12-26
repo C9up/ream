@@ -45,7 +45,7 @@ export function isObject(v: unknown): v is object {
 export function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (v === null || typeof v !== 'object') return false
   if (Array.isArray(v)) return false
-  const proto = Object.getPrototypeOf(v) as unknown
+  const proto: unknown = Object.getPrototypeOf(v)
   return proto === null || proto === Object.prototype
 }
 

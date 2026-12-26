@@ -249,7 +249,7 @@ export class Scheduler {
 
   constructor(options: SchedulerOptions = {}) {
     if (options.lockBackend !== undefined) {
-      const be = options.lockBackend as Partial<LockBackend>
+      const be: Partial<LockBackend> = options.lockBackend
       if (
         typeof be.acquire !== 'function' ||
         typeof be.release !== 'function' ||
@@ -269,7 +269,7 @@ export class Scheduler {
       }
     }
     if (options.eventSink !== undefined) {
-      const sink = options.eventSink as Partial<ScheduleEventSink>
+      const sink: Partial<ScheduleEventSink> = options.eventSink
       if (typeof sink.emit !== 'function') {
         throw new E_SCHEDULE_INVALID_EVENT_SINK()
       }
@@ -377,7 +377,7 @@ export class Scheduler {
       // callable shape and will return a Promise at runtime. Swallow
       // any async rejection in addition to sync throws so a bad
       // reporter never crashes the ticker.
-      const result = this.#errorReporter(err, { taskName }) as unknown
+      const result: unknown = this.#errorReporter(err, { taskName })
       if (
         // Object OR function: a thenable function is exotic but legal, and the
         // guard this replaced accepted one. `in` narrows either.

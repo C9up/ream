@@ -341,7 +341,10 @@ export class Prompt {
 
       // A multiple with nothing ticked is an answer of none, which is only
       // valid if the command says so — `validate` is where that is decided.
-      const picked = outcome.indexes.map((index) => nameOf(choices[index] as PromptChoice))
+      const picked = outcome.indexes.flatMap((index) => {
+        const choice = choices[index]
+        return choice === undefined ? [] : [nameOf(choice)]
+      })
       const problem = await this.#selectionProblem(picked, options, many)
       if (problem !== undefined) {
         stdout.write(`${colourise(problem, 'yellow')}\n`)

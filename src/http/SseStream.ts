@@ -129,7 +129,7 @@ export class SseStream {
       // process exit on its own when nothing else is keeping it busy
       // matches Adonis Transmit's behavior.
       if (typeof this.#pingTimer === 'object' && 'unref' in this.#pingTimer) {
-        ;(this.#pingTimer as { unref: () => void }).unref()
+        this.#pingTimer.unref()
       }
     }
   }

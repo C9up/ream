@@ -54,16 +54,17 @@ export function validateCommandMetaData(
   metadata: unknown,
   exportPath: string,
 ): asserts metadata is SerializedCommand {
-  const invalid = (reason: string): never => {
+  // Annotated, so that a call narrows `metadata` like a `throw` would.
+  const invalid: (reason: string) => never = (reason) => {
     throw new E_CONSOLE_INVALID_COMMAND_METADATA([exportPath, reason])
   }
 
   if (typeof metadata !== 'object' || metadata === null) invalid('expected an object')
-  const record = metadata as Record<string, unknown>
-  if (typeof record.commandName !== 'string' || record.commandName === '') {
+  const commandName: unknown = Reflect.get(metadata, 'commandName')
+  if (typeof commandName !== 'string' || commandName === '') {
     invalid('"commandName" is missing')
   }
-  if (typeof record.description !== 'string') invalid('"description" is missing')
-  if (!Array.isArray(record.args)) invalid('"args" is missing')
-  if (!Array.isArray(record.flags)) invalid('"flags" is missing')
+  if (typeof Reflect.get(metadata, 'description') !== 'string') invalid('"description" is missing')
+  if (!Array.isArray(Reflect.get(metadata, 'args'))) invalid('"args" is missing')
+  if (!Array.isArray(Reflect.get(metadata, 'flags'))) invalid('"flags" is missing')
 }

@@ -266,7 +266,7 @@ export abstract class BaseCommand {
       flagsParserOptions.all.push(flag.flagName)
       if (flag.alias.length > 0) flagsParserOptions.alias[flag.flagName] = [...flag.alias]
       if (flag.parse !== undefined) {
-        flagsParserOptions.coerce[flag.flagName] = flag.parse as (value: never) => unknown
+        flagsParserOptions.coerce[flag.flagName] = flag.parse
       }
       if (flag.default !== undefined) flagsParserOptions.default[flag.flagName] = flag.default
       flagsParserOptions[flag.type].push(flag.flagName)

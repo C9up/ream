@@ -41,7 +41,7 @@ async function stubsRootFrom(specifier: string): Promise<string | undefined> {
   try {
     const loaded: unknown = await import(specifier)
     if (typeof loaded !== 'object' || loaded === null) return undefined
-    const root = (loaded as { stubsRoot?: unknown }).stubsRoot
+    const root = 'stubsRoot' in loaded ? loaded.stubsRoot : undefined
     return typeof root === 'string' ? root : undefined
   } catch {
     return undefined

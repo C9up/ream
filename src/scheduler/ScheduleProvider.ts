@@ -174,7 +174,7 @@ export class ScheduleProvider extends Provider {
                 if (typeof method !== 'function') {
                   throw new E_SCHEDULE_METHOD_NOT_FOUND([taskName])
                 }
-                await (method as (...args: unknown[]) => unknown).call(instance)
+                await Reflect.apply(method, instance, [])
               },
               { timezone },
             )
