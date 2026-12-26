@@ -697,6 +697,26 @@ describe('Codemods — makeUsingStub', () => {
     }
   })
 
+  it('says whether the file was created, left alone or overwritten', async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'stub-project-'))
+    const stubs = fs.mkdtempSync(path.join(os.tmpdir(), 'stub-source-'))
+    try {
+      fs.writeFileSync(path.join(stubs, 'x.stub'), '---\nto: out.ts\n---\n{{ text }}')
+      const codemods = createCodemods({ cwd: project })
+      const make = async (text: string, force: boolean) => {
+        const { status } = await codemods.makeUsingStub(stubs, 'x.stub', { text }, { force })
+        return [status, fs.readFileSync(path.join(project, 'out.ts'), 'utf8')]
+      }
+
+      expect(await make('one', false)).toEqual(['created', 'one'])
+      expect(await make('two', false)).toEqual(['skipped', 'one'])
+      expect(await make('three', true)).toEqual(['force_created', 'three'])
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true })
+      fs.rmSync(stubs, { recursive: true, force: true })
+    }
+  })
+
   it("prefers the application's published copy over the package's", async () => {
     // What lets someone change the config a package generates without forking
     // it — the rule Adonis calls "searches in publishTarget first".

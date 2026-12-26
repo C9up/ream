@@ -86,7 +86,15 @@ export interface GeneratedStub {
   /** Relative to the project root. */
   path: string
   contents: string
+  /**
+   * What happened on disk, as in AdonisJS. `skipped`: the file was already
+   * there and was left as it is, so what a hook does for a NEW file (declaring
+   * the variables it reads, listing its TODOs) does not apply.
+   */
+  status: WriteStatus
 }
+
+export type WriteStatus = 'created' | 'force_created' | 'skipped'
 
 /**
  * A stub, split into the destination it declares and the body it renders.
@@ -320,7 +328,7 @@ export function createCodemods(options?: { force?: boolean; cwd?: string }): Cod
     filePath: string,
     content: string,
     shouldOverwrite: boolean,
-  ): Promise<void> {
+  ): Promise<WriteStatus> {
     if (path.isAbsolute(filePath)) {
       throw new E_CODEMODS_UNSAFE_PATH([`[configure] Absolute paths not allowed: ${filePath}`])
     }
@@ -332,7 +340,7 @@ export function createCodemods(options?: { force?: boolean; cwd?: string }): Cod
     }
 
     const exists = assertCanonicallyInside(root, resolved, filePath)
-    if (exists && !shouldOverwrite) return
+    if (exists && !shouldOverwrite) return 'skipped'
 
     const dir = path.dirname(resolved)
     fs.mkdirSync(dir, { recursive: true })
@@ -348,6 +356,7 @@ export function createCodemods(options?: { force?: boolean; cwd?: string }): Cod
     // `wx` for a new file: a link planted between the check and the write
     // makes the open fail instead of being followed.
     fs.writeFileSync(resolved, content, exists ? undefined : { flag: 'wx' })
+    return exists ? 'force_created' : 'created'
   }
 
   return {
@@ -520,7 +529,7 @@ export function createCodemods(options?: { force?: boolean; cwd?: string }): Cod
     },
 
     async writeFile(filePath: string, content: string, opts?: { force?: boolean }): Promise<void> {
-      return writeGuarded(filePath, content, opts?.force ?? force)
+      await writeGuarded(filePath, content, opts?.force ?? force)
     },
 
     /**
@@ -568,8 +577,8 @@ export function createCodemods(options?: { force?: boolean; cwd?: string }): Cod
       // is the reason a single stub can serve several outputs.
       const destination = renderTemplate(to, state)
       const contents = renderTemplate(body, state)
-      await writeGuarded(destination, contents, opts?.force ?? force)
-      return { path: destination, contents }
+      const status = await writeGuarded(destination, contents, opts?.force ?? force)
+      return { path: destination, contents, status }
     },
 
     /**
