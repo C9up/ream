@@ -18,6 +18,7 @@ import { durationToSeconds } from '../helpers/duration.js'
 import type { HttpContext } from '../http/HttpContext.js'
 import type { CookieOptions } from '../http/Response.js'
 import { translate } from '../http/translate.js'
+import { getApp } from '../services/app.js'
 import type { SessionConfigInput } from './config.js'
 import { CookieDriver } from './drivers/CookieDriver.js'
 import { DatabaseDriver, type SessionDbConnection } from './drivers/DatabaseDriver.js'
@@ -47,6 +48,29 @@ function isSessionDbConnection(value: unknown): value is SessionDbConnection {
     typeof Reflect.get(value, 'query') === 'function' &&
     typeof Reflect.get(value, 'execute') === 'function'
   )
+}
+
+/** The memory store of each application, for middleware built from its config. */
+const applicationMemoryDrivers = new WeakMap<object, MemoryDriver>()
+
+/**
+ * The memory store shared by every middleware the container builds for the
+ * current application.
+ *
+ * The container builds a new middleware for each request, so a store held by
+ * the instance was empty on the next one: the sign-in succeeded and the session
+ * was gone at the following request. Keyed by application so that two
+ * applications in one process (tests) never see each other's sessions.
+ */
+function applicationMemoryDriver(): MemoryDriver {
+  const app = getApp()
+  if (app === undefined) return new MemoryDriver()
+  let driver = applicationMemoryDrivers.get(app)
+  if (driver === undefined) {
+    driver = new MemoryDriver()
+    applicationMemoryDrivers.set(app, driver)
+  }
+  return driver
 }
 
 export default class SessionMiddleware {
@@ -100,7 +124,8 @@ export default class SessionMiddleware {
       this.#cookieDriver = new CookieDriver(config.secret, this.#config.cookieName)
       this.#driver = this.#cookieDriver
     } else if (this.#config.driver === 'memory') {
-      this.#driver = new MemoryDriver()
+      // A caller that passes its own config keeps the instance, and its store.
+      this.#driver = explicitConfig === undefined ? applicationMemoryDriver() : new MemoryDriver()
     } else if (this.#config.driver === 'file') {
       const location = config?.location ?? named?.location
       if (typeof location !== 'string') {
