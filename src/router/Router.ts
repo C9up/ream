@@ -70,7 +70,7 @@ export type AnyConstructor = new (...args: never[]) => unknown
 /** Any controller class (derived from {@link ControllerAction} — no fresh `any`). */
 export type ControllerConstructor = ControllerAction[0]
 
-/** A lazy controller import: `() => import('#controllers/users_controller')`. */
+/** A lazy controller import: `() => import('#controllers/users_controller.js')`. */
 export type LazyControllerImport = () => Promise<{ default: ControllerConstructor }>
 
 /** Lazy controller tuple: [() => import(...), 'methodName']. */
@@ -1027,7 +1027,7 @@ export class Router extends Macroable {
   /**
    * Register router-level middleware (runs on requests with a matched route).
    *
-   *     router.use([() => import('#middleware/auth_middleware')])
+   *     router.use([() => import('#middleware/auth_middleware.js')])
    *
    * Imports of middleware CLASSES only, as in AdonisJS — its `use()` runs
    * `moduleImporter(one, 'handle')` over every entry, so a closure has no
@@ -1048,7 +1048,7 @@ export class Router extends Macroable {
    * arguments, then attach the result inline:
    *
    *   export const middleware = router.named({
-   *     auth: () => import('#middleware/auth_middleware'),
+   *     auth: () => import('#middleware/auth_middleware.js'),
    *   })
    *   router.get('/admin', [AdminController, 'index']).use(middleware.auth({ guards: ['web'] }))
    *
@@ -1092,7 +1092,7 @@ export class Router extends Macroable {
    * Register controllers for magic string handler references (AdonisJS lazy
    * controller pattern). Each entry maps a controller name to a lazy import:
    *
-   *   router.controllers({ UsersController: () => import('#controllers/users_controller') })
+   *   router.controllers({ UsersController: () => import('#controllers/users_controller.js') })
    *   router.get('/users', 'UsersController.index')
    *
    * The class is imported on first request and resolved through the IoC

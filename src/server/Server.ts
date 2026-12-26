@@ -3,7 +3,7 @@
  *
  * Like AdonisJS Server class:
  * - server.use([() => import('#middleware/...')]) — lazy class middleware
- * - server.errorHandler(() => import('#exceptions/handler')) — custom exception handler
+ * - server.errorHandler(() => import('#exceptions/handler.js')) — custom exception handler
  */
 
 import { hotReloadCount } from '../dev/hmr.js'
@@ -166,7 +166,7 @@ export class Server {
   /**
    * Register global server middleware.
    * Accepts lazy imports of middleware classes (AdonisJS pattern):
-   *   server.use([() => import('#middleware/log_request_middleware')])
+   *   server.use([() => import('#middleware/log_request_middleware.js')])
    */
   use(middleware: MiddlewareEntry[]): this {
     for (const mw of middleware) {
@@ -177,7 +177,7 @@ export class Server {
 
   /**
    * Register a custom error handler.
-   *   server.errorHandler(() => import('#exceptions/handler'))
+   *   server.errorHandler(() => import('#exceptions/handler.js'))
    */
   errorHandler(handler: LazyImport<ErrorHandlerClass>): this {
     this.#errorHandlerImporter = handler

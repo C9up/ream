@@ -10,7 +10,7 @@
  *   emitter.emit('user:registered', user)
  *
  * Listeners take the AdonisJS forms on both kinds of event: a function, a
- * `[ListenerClass, 'method']` tuple, a `[() => import('#listeners/x'), 'method']`
+ * `[ListenerClass, 'method']` tuple, a `[() => import('#listeners/x.js'), 'method']`
  * lazy tuple (the module is imported on the first emit, not at boot), and — a
  * ream shorthand — a bare listener class standing for `[ListenerClass, 'handle']`.
  * Listener classes are built through the container resolver when one is given,
@@ -74,7 +74,7 @@ type AnyListenerConstructor = abstract new (...args: never[]) => object
 
 /**
  * A module imported on first use, whose default export is the listener class:
- * `() => import('#listeners/send_welcome')`.
+ * `() => import('#listeners/send_welcome.js')`.
  */
 export type LazyListenerImport = () => Promise<{ default: AnyListenerConstructor }>
 
@@ -272,7 +272,7 @@ export class Emitter {
   /**
    * Listen for a class-based event.
    *   emitter.on(TaskDeclared, [SendNotification])      // listener class
-   *   emitter.on(TaskDeclared, [() => import('#listeners/notify'), 'handle'])
+   *   emitter.on(TaskDeclared, [() => import('#listeners/notify.js'), 'handle'])
    *   emitter.on(TaskDeclared, (event) => { ... })       // inline function
    */
   on<T>(event: EventConstructor<T>, listener: Listener<T>): UnsubscribeFunction
@@ -351,7 +351,7 @@ export class Emitter {
    * Bind several listener classes to one event (AdonisJS `listen`): each is
    * registered as `[listener, 'handle']`, eager class or lazy import alike.
    *
-   *   emitter.listen(UserRegistered, [SendVerificationEmail, () => import('#listeners/audit')])
+   *   emitter.listen(UserRegistered, [SendVerificationEmail, () => import('#listeners/audit.js')])
    */
   listen(
     event: EventKey,

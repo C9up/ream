@@ -3,8 +3,8 @@
  *
  * Usage in start/kernel.ts:
  *   import server from '@c9up/ream/services/server'
- *   server.errorHandler(() => import('#exceptions/handler'))
- *   server.use([() => import('#middleware/logging')])
+ *   server.errorHandler(() => import('#exceptions/handler.js'))
+ *   server.use([() => import('#middleware/logging.js')])
  */
 
 import { E_SERVICE_NOT_BOOTED } from '../errors/codes.js'

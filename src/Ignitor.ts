@@ -4,7 +4,7 @@
  * Usage (like AdonisJS):
  *   new Ignitor(APP_ROOT, { importer: IMPORTER })
  *     .tap((app) => {
- *       app.booting(async () => { await import('#start/env') })
+ *       app.booting(async () => { await import('#start/env.js') })
  *       app.listen('SIGTERM', () => app.terminate())
  *     })
  *     .httpServer()

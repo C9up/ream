@@ -3,7 +3,7 @@
  *
  *   // start/repl.ts, imported as a preload for the `repl` environment
  *   import repl from '@c9up/ream/services/repl'
- *   import { UserEntity } from '#app/entities/user'
+ *   import { UserEntity } from '#app/entities/user.js'
  *
  *   repl.addMethod('users', () => UserEntity, {
  *     description: 'The user entity, for querying at the prompt',

@@ -22,7 +22,7 @@ import { type SchemaNode, schema } from './schema.js'
  *   })
  *
  *   // config/database.ts
- *   import env from '#start/env'
+ *   import env from '#start/env.js'
  *   const port = env.get('PORT')   // typed `number`
  *
  * `create` loads the `.env*` files (so config read at import sees them, in EVERY
