@@ -15,6 +15,10 @@
 //! - [`callback`] — ThreadsafeFunction helpers for Rust→JS callbacks
 //!   (used by Hyper onRequest and event-bus dispatch).
 //!
+//! Everything but [`ReamError`] and [`ream_error!`] sits behind the default
+//! `napi` feature: a pure Rust crate depends on this one with
+//! `default-features = false` and links nothing of Node.
+//!
 //! ## Usage Pattern
 //!
 //! Every NAPI-exported function in Ream crates should follow this pattern:
@@ -37,14 +41,19 @@
 //!
 //! @implements AR2
 
+#[cfg(feature = "napi")]
 pub mod callback;
 pub mod error;
+#[cfg(feature = "napi")]
 pub mod panic;
+#[cfg(feature = "napi")]
 pub mod runtime;
 
 // Re-export primary types at crate root for ergonomic imports
 pub use error::ReamError;
+#[cfg(feature = "napi")]
 pub use panic::{catch_unwind_napi, catch_unwind_napi_infallible};
+#[cfg(feature = "napi")]
 pub use runtime::shared_runtime;
 
 /// Returns the crate version.
@@ -78,7 +87,11 @@ mod tests {
         // Verify the re-exports work
         let err = ReamError::new("TEST", "test");
         assert_eq!(err.code, "TEST");
+    }
 
+    #[cfg(feature = "napi")]
+    #[test]
+    fn test_napi_reexports() {
         let result = catch_unwind_napi(|| Ok(42));
         assert_eq!(result.unwrap(), 42);
     }

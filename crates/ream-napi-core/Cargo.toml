@@ -10,10 +10,16 @@ description = "Shared NAPI utilities for the Ream framework — error handling, 
 crate-type = ["lib"]
 
 [dependencies]
-napi = { version = "3", features = ["async", "napi8", "serde-json"] }
+napi = { version = "3", features = ["async", "napi8", "serde-json"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 
 [build-dependencies]
-napi-build = "2"
+napi-build = { version = "2", optional = true }
+
+[features]
+default = ["napi"]
+# Everything that touches Node. Without it only `ReamError` and `ream_error!`
+# remain, which is what a pure Rust crate such as `ream-scheduler` needs.
+napi = ["dep:napi", "dep:napi-build", "dep:tokio"]

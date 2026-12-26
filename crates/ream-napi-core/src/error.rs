@@ -115,6 +115,7 @@ impl fmt::Display for ReamError {
 
 impl std::error::Error for ReamError {}
 
+#[cfg(feature = "napi")]
 impl From<ReamError> for napi::Error {
     fn from(err: ReamError) -> Self {
         napi::Error::new(napi::Status::GenericFailure, err.to_json())
@@ -219,6 +220,7 @@ mod tests {
         assert!(parsed.get("docs_url").is_none());
     }
 
+    #[cfg(feature = "napi")]
     #[test]
     fn test_error_to_napi() {
         let err = ReamError::new("NAPI_TEST", "test error");
