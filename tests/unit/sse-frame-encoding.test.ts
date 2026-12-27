@@ -4,7 +4,7 @@
  * must stay inside `data:` lines — otherwise a payload can end the event
  * and forge `event:` / `id:` / `retry:` fields of its own.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SseStream, type StreamBackend } from '../../src/http/SseStream.js'
 
 interface ParsedEvent {
@@ -116,5 +116,40 @@ describe('SseStream > frame encoding', () => {
     expect(events).toHaveLength(1)
     expect(events[0]?.data).toBe('payload')
     expect(retries).toEqual([])
+  })
+})
+
+describe('SseStream > the same event to several streams', () => {
+  it('writes the same frame to each, and another event as itself', async () => {
+    const { backend, written } = makeBackend()
+    const streams = ['a', 'b', 'c'].map((id) => new SseStream(id, backend, { pingInterval: 0 }))
+    const sends = streams.map((stream) => stream.send('news', 'x\ny'))
+    sends.push(...streams.map((stream) => stream.send('news', 'x\ny', '7')))
+    sends.push(...streams.map((stream) => stream.send('other', 'x\ny')))
+    sends.push(...streams.map((stream) => stream.send('news', 'z')))
+    sends.push(...streams.map((stream) => stream.send('news', { a: 1 })))
+    await Promise.all(sends)
+    const three = (frame: string) => [frame, frame, frame]
+    expect(written).toEqual([
+      ...three('event: news\ndata: x\ndata: y\n\n'),
+      ...three('event: news\ndata: x\ndata: y\nid: 7\n\n'),
+      ...three('event: other\ndata: x\ndata: y\n\n'),
+      ...three('event: news\ndata: z\n\n'),
+      ...three('event: news\ndata: {"a":1}\n\n'),
+    ])
+  })
+
+  it('splits a payload once for a whole broadcast', async () => {
+    const { backend } = makeBackend()
+    const streams = Array.from(
+      { length: 50 },
+      (_, i) => new SseStream(`s${i}`, backend, { pingInterval: 0 }),
+    )
+    const split = vi.spyOn(String.prototype, 'split')
+    const sends = streams.map((stream) => stream.send('news', 'a\nb'))
+    const calls = split.mock.contexts.filter((text) => String(text) === 'a\nb').length
+    split.mockRestore()
+    await Promise.all(sends)
+    expect(calls).toBe(1)
   })
 })

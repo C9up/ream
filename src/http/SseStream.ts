@@ -149,7 +149,7 @@ export class SseStream {
   async send(event: string, data: unknown, eventId?: string): Promise<boolean> {
     if (!this.#open) return false
     const payload = typeof data === 'string' ? data : JSON.stringify(data)
-    return this.#backend.writeStream(this.id, encodeFrame(event, payload, eventId))
+    return this.#backend.writeStream(this.id, frameFor(event, payload, eventId))
   }
 
   /**
@@ -245,6 +245,37 @@ export async function openSseStream(
   // reconnection backoff spec; falling through with the default 5s.
   await backend.writeStream(id, `retry: ${options?.retry ?? DEFAULT_RETRY}\n\n`)
   return new SseStream(id, backend, options)
+}
+
+/** The last frame encoded, and what it was encoded from. */
+let lastFrame: { event: string; data: string; eventId?: string; frame: string } | undefined
+
+/**
+ * The frame of an event, encoded once for all the streams it is sent to in
+ * the same go: a broadcast calls `send` on each subscriber with the same
+ * event and the same text, and only the stream id differs.
+ *
+ * Kept until the current synchronous run ends, no longer: a broadcast loop is
+ * one such run, and a payload must not stay in memory after it.
+ */
+function frameFor(event: string, data: string, eventId?: string): string {
+  const last = lastFrame
+  if (
+    last !== undefined &&
+    last.data === data &&
+    last.event === event &&
+    last.eventId === eventId
+  ) {
+    return last.frame
+  }
+  const frame = encodeFrame(event, data, eventId)
+  if (last === undefined) {
+    queueMicrotask(() => {
+      lastFrame = undefined
+    })
+  }
+  lastFrame = { event, data, eventId, frame }
+  return frame
 }
 
 /** Encode a single SSE event in the wire format. */
