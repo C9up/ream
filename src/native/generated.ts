@@ -365,6 +365,15 @@ export declare class HyperServer {
    */
   writeStream(streamId: string, chunk: string): Promise<boolean>
   /**
+   * Push the same chunk onto several streams in one crossing. Returns the
+   * positions in `streamIds` that did not take it, for the reasons
+   * `writeStream` answers `false`: an empty array means all of them did.
+   *
+   * Synchronous, so two calls reach a stream in the order they were made.
+   * It never waits for a client: a full buffer drops the frame.
+   */
+  writeStreams(streamIds: Array<string>, chunk: string): Array<number>
+  /**
    * Push a BINARY chunk onto a registered stream, waiting for room.
    *
    * The counterpart of [`write_stream`](Self::write_stream) for a body the

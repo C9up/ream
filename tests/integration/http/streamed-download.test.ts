@@ -13,6 +13,7 @@ import { Readable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import type { HttpKernelResponse } from '../../../src/HttpKernel.js'
 import { Response } from '../../../src/http/Response.js'
+import { openSseStream, type SseStream } from '../../../src/http/SseStream.js'
 import { HyperServer } from './loader.js'
 import { asRequest, type NapiRequest } from './napi-request.js'
 import { track } from './servers.js'
@@ -122,6 +123,37 @@ describeIfNetwork('streamed binary download over HTTP', () => {
       const res = await fetch(`http://127.0.0.1:${port}/order`)
       const text = await res.text()
       expect(text).toBe(Array.from({ length: frames }, (_, i) => `${i},`).join(''))
+    } finally {
+      await close()
+    }
+  })
+})
+
+describeIfNetwork('events sent without waiting', () => {
+  it('reach every client complete and in order', async () => {
+    // Each write used to be a task of its own on a multi-thread runtime, so
+    // two writes to one stream could overtake each other.
+    const clients = 10
+    const events = 100
+    const streams: SseStream[] = []
+    const { port, close } = await serve(async (_req, server) => {
+      const stream = await openSseStream(server, { pingInterval: 0 })
+      streams.push(stream)
+      return { status: 200, headers: {}, body: '', streamId: stream.id }
+    })
+    try {
+      const bodies = await Promise.all(
+        Array.from({ length: clients }, () => fetch(`http://127.0.0.1:${port}/`)),
+      )
+      for (let i = 0; i < events; i++) {
+        for (const stream of streams) void stream.send('n', `#${i};`)
+      }
+      await Promise.all(streams.map((stream) => stream.end()))
+      const expected = Array.from({ length: events }, (_, i) => `#${i};`).join('')
+      for (const response of bodies) {
+        const text = await response.text()
+        expect((text.match(/#\d+;/g) ?? []).join('')).toBe(expected)
+      }
     } finally {
       await close()
     }

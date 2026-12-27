@@ -153,3 +153,67 @@ describe('SseStream > the same event to several streams', () => {
     expect(calls).toBe(1)
   })
 })
+
+describe('SseStream > a backend that writes to several streams at once', () => {
+  function makeGroupingBackend(refuse: (streamId: string) => boolean = () => false) {
+    const { backend } = makeBackend()
+    const calls: Array<{ streamIds: string[]; chunk: string }> = []
+    const log: string[] = []
+    const grouping: StreamBackend = {
+      ...backend,
+      writeStreams(streamIds, chunk) {
+        calls.push({ streamIds: [...streamIds], chunk })
+        log.push(`write ${streamIds.join()}`)
+        return streamIds.flatMap((id, position) => (refuse(id) ? [position] : []))
+      },
+      async closeStream(streamId) {
+        log.push(`close ${streamId}`)
+        return true
+      },
+    }
+    return { grouping, calls, log }
+  }
+
+  it('crosses once for a broadcast, and tells each stream its own outcome', async () => {
+    const { grouping, calls } = makeGroupingBackend((id) => id === 'b')
+    const streams = ['a', 'b', 'c'].map((id) => new SseStream(id, grouping, { pingInterval: 0 }))
+    const sent = await Promise.all(streams.map((stream) => stream.send('news', 'x')))
+    expect(sent).toEqual([true, false, true])
+    expect(calls).toEqual([{ streamIds: ['a', 'b', 'c'], chunk: 'event: news\ndata: x\n\n' }])
+  })
+
+  it('keeps the order of different frames, and of the same frame sent again', async () => {
+    const { grouping, calls } = makeGroupingBackend()
+    const stream = new SseStream('a', grouping, { pingInterval: 0 })
+    await Promise.all([
+      stream.send('n', '1'),
+      stream.send('n', '1'),
+      stream.comment('hi'),
+      stream.send('n', '1'),
+    ])
+    const frame = 'event: n\ndata: 1\n\n'
+    expect(calls).toEqual([
+      { streamIds: ['a', 'a'], chunk: frame },
+      { streamIds: ['a'], chunk: ':hi\n\n' },
+      { streamIds: ['a'], chunk: frame },
+    ])
+  })
+
+  it('writes what was sent before it closes the stream', async () => {
+    const { grouping, log } = makeGroupingBackend()
+    const stream = new SseStream('a', grouping, { pingInterval: 0 })
+    const sent = stream.send('n', 'last')
+    await stream.end()
+    expect(await sent).toBe(true)
+    expect(log).toEqual(['write a', 'close a'])
+  })
+
+  it('rejects every send of a write that failed', async () => {
+    const { grouping } = makeGroupingBackend(() => {
+      throw new Error('native failure')
+    })
+    const streams = ['a', 'b'].map((id) => new SseStream(id, grouping, { pingInterval: 0 }))
+    const outcomes = await Promise.allSettled(streams.map((stream) => stream.send('n', 'x')))
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected'])
+  })
+})

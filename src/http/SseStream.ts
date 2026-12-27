@@ -40,6 +40,12 @@ export interface StreamBackend {
   registerStream(streamId: string): Promise<boolean>
   writeStream(streamId: string, chunk: string): Promise<boolean>
   /**
+   * Push the same chunk to several streams at once, before returning. Answers
+   * the positions in `streamIds` that did not take it, where `writeStream`
+   * would answer `false`. Optional: without it, each stream is written alone.
+   */
+  writeStreams?(streamIds: string[], chunk: string): number[]
+  /**
    * Push a BINARY chunk, waiting for room rather than dropping it.
    *
    * `writeStream` is shaped for events: text, and a full buffer discards the
@@ -113,9 +119,7 @@ export class SseStream {
         // way. It was unhandled before, and an unhandled rejection from a
         // detached timer takes the whole process down on a default Node —
         // one client's socket dying would have ended every other client's.
-        void this.#backend
-          .writeStream(this.id, ':keepalive\n\n')
-          .then((ok) => ok)
+        void writeFrame(this.#backend, this.id, ':keepalive\n\n')
           .catch(() => false)
           .then((ok) => {
             if (!ok && this.#open) {
@@ -149,7 +153,7 @@ export class SseStream {
   async send(event: string, data: unknown, eventId?: string): Promise<boolean> {
     if (!this.#open) return false
     const payload = typeof data === 'string' ? data : JSON.stringify(data)
-    return this.#backend.writeStream(this.id, frameFor(event, payload, eventId))
+    return writeFrame(this.#backend, this.id, frameFor(event, payload, eventId))
   }
 
   /**
@@ -162,7 +166,7 @@ export class SseStream {
     // Strip newlines so a malicious comment cannot inject `\n\n` and
     // close a frame early.
     const sanitized = text.replace(/[\r\n]+/g, ' ')
-    return this.#backend.writeStream(this.id, `:${sanitized}\n\n`)
+    return writeFrame(this.#backend, this.id, `:${sanitized}\n\n`)
   }
 
   /** Register a callback fired once the underlying connection drops. */
@@ -188,6 +192,8 @@ export class SseStream {
     if (!this.#open) return
     this.#open = false
     this.#stopPing()
+    // What was sent just before must leave before the stream closes.
+    openBatches.get(this.#backend)?.flush()
     await this.#backend.closeStream(this.id)
     this.#fireClose()
   }
@@ -245,6 +251,64 @@ export async function openSseStream(
   // reconnection backoff spec; falling through with the default 5s.
   await backend.writeStream(id, `retry: ${options?.retry ?? DEFAULT_RETRY}\n\n`)
   return new SseStream(id, backend, options)
+}
+
+/** One frame on its way to the streams it was sent to in the same go. */
+interface Batch {
+  frame: string
+  streamIds: string[]
+  /** The positions of `streamIds` that did not take the frame. */
+  refused: Promise<Set<number>>
+  flush: () => void
+}
+
+/** The batch still open on each backend: the last one, always. */
+const openBatches = new WeakMap<StreamBackend, Batch>()
+
+/**
+ * Write a frame to a stream. When the backend can, the writes of the same
+ * frame made in one synchronous run cross to it together: a broadcast calls
+ * `send` on each subscriber, and only the stream id differs.
+ *
+ * A different frame closes the open batch first, so a stream receives its
+ * frames in the order they were sent.
+ */
+function writeFrame(backend: StreamBackend, streamId: string, frame: string): Promise<boolean> {
+  if (backend.writeStreams === undefined) return backend.writeStream(streamId, frame)
+  let batch = openBatches.get(backend)
+  if (batch === undefined || batch.frame !== frame) {
+    batch?.flush()
+    batch = openBatch(backend, frame)
+  }
+  const position = batch.streamIds.push(streamId) - 1
+  return batch.refused.then((refused) => !refused.has(position))
+}
+
+function openBatch(backend: StreamBackend, frame: string): Batch {
+  const streamIds: string[] = []
+  let resolve: (refused: Set<number>) => void
+  let reject: (error: unknown) => void
+  const refused = new Promise<Set<number>>((onSent, onError) => {
+    resolve = onSent
+    reject = onError
+  })
+  const batch: Batch = {
+    frame,
+    streamIds,
+    refused,
+    flush: () => {
+      if (openBatches.get(backend) !== batch) return
+      openBatches.delete(backend)
+      try {
+        resolve(new Set(backend.writeStreams?.(streamIds, frame)))
+      } catch (error) {
+        reject(error)
+      }
+    },
+  }
+  openBatches.set(backend, batch)
+  queueMicrotask(batch.flush)
+  return batch
 }
 
 /** The last frame encoded, and what it was encoded from. */

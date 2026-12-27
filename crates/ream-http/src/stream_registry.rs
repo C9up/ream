@@ -165,6 +165,37 @@ impl StreamRegistry {
         sender.try_send(StreamChunk { bytes: chunk }).is_ok()
     }
 
+    /// Push the same chunk onto several streams, from a thread that runs no
+    /// async task. Returns the positions in `stream_ids` that did not take it,
+    /// for the reasons [`send_chunk`](Self::send_chunk) returns `false`.
+    ///
+    /// The bytes are shared, not copied, and the map is locked once. No lock of
+    /// the registry is held across an await, so the wait here is short.
+    ///
+    /// Panics when called from an async task, like any blocking lock of tokio.
+    pub fn send_chunk_to_all(&self, stream_ids: &[StreamId], chunk: &Bytes) -> Vec<usize> {
+        let entries: Vec<Option<Arc<StreamEntry>>> = {
+            let map = self.inner.blocking_lock();
+            stream_ids.iter().map(|id| map.get(id).cloned()).collect()
+        };
+        let mut refused = Vec::new();
+        for (position, entry) in entries.iter().enumerate() {
+            let sent = entry.as_ref().is_some_and(|entry| {
+                entry.sender.blocking_lock().as_ref().is_some_and(|sender| {
+                    sender
+                        .try_send(StreamChunk {
+                            bytes: chunk.clone(),
+                        })
+                        .is_ok()
+                })
+            });
+            if !sent {
+                refused.push(position);
+            }
+        }
+        refused
+    }
+
     /// Push a chunk, WAITING for room when the channel is full.
     ///
     /// The counterpart of [`send_chunk`](Self::send_chunk) for bodies where a
@@ -306,6 +337,46 @@ mod tests {
         assert_eq!(first.bytes, Bytes::from_static(b"hello"));
         let second = rx.recv().await.unwrap();
         assert_eq!(second.bytes, Bytes::from_static(b"world"));
+    }
+
+    #[test]
+    fn sending_to_all_reports_the_streams_that_did_not_take_the_chunk() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let reg = StreamRegistry::new();
+        let ids: Vec<StreamId> = ["a", "closed", "unknown", "left", "full", "b"]
+            .map(String::from)
+            .to_vec();
+        let (mut a, mut b, _closed, _full) = runtime.block_on(async {
+            for id in ["a", "closed", "left", "full", "b"] {
+                assert!(reg.register(id.to_string()).await);
+            }
+            let closed = reg.take_receiver("closed").await;
+            reg.close("closed").await;
+            drop(reg.take_receiver("left").await);
+            for _ in 0..STREAM_BUFFER_FRAMES {
+                assert!(reg.send_chunk("full", Bytes::from_static(b"x")).await);
+            }
+            (
+                reg.take_receiver("a").await.expect("receiver"),
+                reg.take_receiver("b").await.expect("receiver"),
+                closed,
+                reg.take_receiver("full").await,
+            )
+        });
+
+        let first = Bytes::from_static(b"first");
+        assert_eq!(reg.send_chunk_to_all(&ids, &first), vec![1, 2, 3, 4]);
+        let second = Bytes::from_static(b"second");
+        assert_eq!(reg.send_chunk_to_all(&ids, &second), vec![1, 2, 3, 4]);
+
+        runtime.block_on(async {
+            for rx in [&mut a, &mut b] {
+                assert_eq!(rx.recv().await.unwrap().bytes, first);
+                assert_eq!(rx.recv().await.unwrap().bytes, second);
+            }
+        });
     }
 
     #[tokio::test]

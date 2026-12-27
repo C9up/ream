@@ -359,6 +359,7 @@ export interface HyperServerLike {
   // a clean `STREAMING_UNSUPPORTED` error when called on such a host.
   registerStream?(streamId: string): Promise<boolean>
   writeStream?(streamId: string, chunk: string): Promise<boolean>
+  writeStreams?(streamIds: string[], chunk: string): number[]
   /**
    * Byte-exact writes. Without it a download, `response.stream()` or a static
    * file is buffered whole and shipped base64-encoded in one response.
@@ -999,6 +1000,11 @@ export class Ignitor {
             return {
               registerStream: server.registerStream.bind(server),
               writeStream: server.writeStream.bind(server),
+              // One crossing for a whole broadcast, when the host has it.
+              writeStreams:
+                typeof server.writeStreams === 'function'
+                  ? server.writeStreams.bind(server)
+                  : undefined,
               // The byte channel is what lets a download be streamed rather
               // than read whole into memory; a host without it still gets SSE.
               writeStreamBytes:
