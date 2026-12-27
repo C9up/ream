@@ -78,7 +78,8 @@ impl EventRouter {
             let mut wildcards = self.wildcards.write().await;
             let before = wildcards.len();
             wildcards.retain(|(_, id, _)| *id != sub_id);
-            self.live.fetch_sub(before - wildcards.len(), Ordering::SeqCst);
+            self.live
+                .fetch_sub(before - wildcards.len(), Ordering::SeqCst);
         }
     }
 
