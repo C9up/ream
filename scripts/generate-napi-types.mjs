@@ -45,9 +45,9 @@ const CALLBACK_REFINEMENTS = {
     to: 'callback: (eventJson: string, reply: (response: string) => void, fail: (message: string) => void) => void',
   },
   'HyperServer.onNativeRequest': {
-    // The callback's own arguments, which napi's output leaves as `unknown`:
-    // the request id, the head, the body and the multipart payload.
-    from: 'callback: (arg0: number, arg1: string, arg2: string, arg3: MultipartArg) => void',
+    // napi names the Rust alias of the arguments, a type nothing declares: the
+    // request id, the head, the body and the multipart payload.
+    from: 'callback: (arg: RequestArgs) => void',
     to: 'callback: (id: number, head: string, body: string, multipart: unknown) => void',
   },
   'HyperServer.onStreamDisconnect': {
