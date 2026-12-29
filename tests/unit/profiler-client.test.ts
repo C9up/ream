@@ -61,12 +61,7 @@ describe('profiler > the browser client', () => {
     expect(TOOLBAR_JS).not.toMatch(/setAttribute\(\s*'style'/)
   })
 
-  it('keeps the page clear of the bar, and remembers its state', () => {
-    expect(TOOLBAR_JS).toContain('paddingBottom')
-    // A page whose shell is the viewport is not padded (it would scroll the
-    // document), and the bar's height is exposed for such a shell to use.
-    expect(TOOLBAR_JS).toContain('scroller.scrollHeight > window.innerHeight')
-    expect(TOOLBAR_JS).toContain("'--ream-toolbar-height'")
+  it('remembers its state', () => {
     expect(TOOLBAR_JS).toContain('localStorage')
   })
 
@@ -74,6 +69,121 @@ describe('profiler > the browser client', () => {
     expect(TOOLBAR_JS).toContain('window.fetch =')
     expect(TOOLBAR_JS).toContain('XMLHttpRequest.prototype.open')
     expect(TOOLBAR_JS).toContain('x-debug-token')
+  })
+})
+
+/**
+ * An inline style declaration as the CSSOM keeps it: values and priorities by
+ * property, `setProperty(name, '')` removing the declaration.
+ */
+class FakeStyle {
+  readonly #values = new Map<string, { value: string; priority: string }>()
+  getPropertyValue(name: string): string {
+    return this.#values.get(name)?.value ?? ''
+  }
+  getPropertyPriority(name: string): string {
+    return this.#values.get(name)?.priority ?? ''
+  }
+  setProperty(name: string, value: string, priority = ''): void {
+    if (value === '') this.#values.delete(name)
+    else this.#values.set(name, { value, priority })
+  }
+  get paddingBottom(): string {
+    return this.getPropertyValue('padding-bottom')
+  }
+  set paddingBottom(value: string) {
+    this.setProperty('padding-bottom', value)
+  }
+}
+
+/**
+ * The toolbar's "keeping the page visible" section, run for real against a
+ * page laid out by hand: the document is `content` pixels tall plus the body's
+ * bottom padding, in a viewport of `viewport` pixels.
+ */
+function pageUnderTheBar(page: { viewport: number; content: number; inline?: [string, string?] }) {
+  const start = TOOLBAR_JS.indexOf('// ── Keeping the page visible')
+  const end = TOOLBAR_JS.indexOf('// ── Resizing', start)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+
+  const body = { style: new FakeStyle() }
+  if (page.inline) body.style.setProperty('padding-bottom', page.inline[0], page.inline[1])
+  const padding = () => Number.parseFloat(body.style.paddingBottom) || 0
+  const html = { style: new FakeStyle() }
+  const document = {
+    body,
+    documentElement: html,
+    scrollingElement: {
+      get scrollHeight() {
+        return Math.max(page.viewport, page.content + padding())
+      },
+    },
+  }
+  const window = { innerHeight: page.viewport, addEventListener: () => {} }
+  const getComputedStyle = () => ({ paddingBottom: `${padding()}px` })
+  const state = { closed: false }
+  const shell = { getBoundingClientRect: () => ({ height: 34 }) }
+  const offsetPage = new Function(
+    'document',
+    'window',
+    'getComputedStyle',
+    'state',
+    'shell',
+    `${TOOLBAR_JS.slice(start, end)}\n  return offsetPage`,
+  )(document, window, getComputedStyle, state, shell) as () => void
+  return {
+    body,
+    html,
+    state,
+    offsetPage,
+    scrolls: () => document.scrollingElement.scrollHeight > page.viewport,
+  }
+}
+
+describe('profiler > the browser client keeps the page clear of the bar', () => {
+  it('does not pad a shell that fills the viewport, so the document never scrolls', () => {
+    const page = pageUnderTheBar({ viewport: 937, content: 937 })
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('')
+    expect(page.scrolls()).toBe(false)
+    expect(page.html.style.getPropertyValue('--ream-toolbar-height')).toBe('34px')
+  })
+
+  it("keeps the page's own inline padding on a shell that fills the viewport, open or closed", () => {
+    const page = pageUnderTheBar({ viewport: 937, content: 925, inline: ['12px'] })
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('12px')
+    expect(page.scrolls()).toBe(false)
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('12px')
+    page.state.closed = true
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('12px')
+    expect(page.html.style.getPropertyValue('--ream-toolbar-height')).toBe('0px')
+  })
+
+  it("adds the bar to a scrolling page's own padding, and gives the padding back as written once closed", () => {
+    const page = pageUnderTheBar({ viewport: 937, content: 2000, inline: ['12px', 'important'] })
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('46px')
+    expect(page.body.style.getPropertyPriority('padding-bottom')).toBe('important')
+    // Measured again from the authored value, not from the padded one.
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('46px')
+    page.state.closed = true
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('12px')
+    expect(page.body.style.getPropertyPriority('padding-bottom')).toBe('important')
+  })
+
+  it('removes its padding entirely from a scrolling page that had none of its own', () => {
+    const page = pageUnderTheBar({ viewport: 937, content: 2000 })
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('34px')
+    page.state.closed = true
+    page.offsetPage()
+    expect(page.body.style.paddingBottom).toBe('')
   })
 })
 
