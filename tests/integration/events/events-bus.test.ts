@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { callNativeAsync } from '../../../src/errors/native.js'
 import { EventBus } from '../../../src/events/native.js'
 import { errors } from '../../../src/index.js'
@@ -7,6 +7,31 @@ let bus: InstanceType<typeof EventBus>
 
 beforeEach(() => {
   bus = new EventBus()
+})
+
+describe('events > hasSubscribers', () => {
+  it('follows subscribe, unsubscribe and clear', async () => {
+    expect(bus.hasSubscribers()).toBe(false)
+    const first = bus.subscribe('order.*', () => {})
+    expect(bus.hasSubscribers()).toBe(true)
+    await bus.unsubscribe(first)
+    expect(bus.hasSubscribers()).toBe(false)
+    bus.subscribe('order.created', () => {})
+    expect(bus.hasSubscribers()).toBe(true)
+    await bus.clear()
+    expect(bus.hasSubscribers()).toBe(false)
+  })
+
+  it('does not cross into Rust before the first subscription', () => {
+    const native: InstanceType<typeof EventBus> = Object.getPrototypeOf(EventBus.prototype)
+    const asked = vi.spyOn(native, 'hasSubscribers')
+    expect(bus.hasSubscribers()).toBe(false)
+    expect(asked).not.toHaveBeenCalled()
+    bus.subscribe('order.*', () => {})
+    expect(bus.hasSubscribers()).toBe(true)
+    expect(asked).toHaveBeenCalledOnce()
+    asked.mockRestore()
+  })
 })
 
 describe('events > emit & subscribe', () => {

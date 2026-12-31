@@ -39,5 +39,22 @@ const native = loadNapi<EventsNative>({
   callerMetaUrl: import.meta.url,
 })
 
-export const EventBus = native.EventBus
+/**
+ * The native bus, which answers `hasSubscribers()` without crossing into Rust
+ * for as long as nothing ever subscribed. The emitter asks it twice per HTTP
+ * request, and most applications never subscribe on the bus. `subscribe` is the
+ * only way in, so a bus it was never called on has no subscriber.
+ */
+export const EventBus: EventsNative['EventBus'] = class EventBus extends native.EventBus {
+  #everSubscribed = false
+
+  override subscribe(pattern: string, callback: (eventJson: string) => void): number {
+    this.#everSubscribed = true
+    return super.subscribe(pattern, callback)
+  }
+
+  override hasSubscribers(): boolean {
+    return this.#everSubscribed && super.hasSubscribers()
+  }
+}
 export type EventBus = NativeEventBus
