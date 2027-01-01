@@ -52,6 +52,7 @@ pub struct ReamServer {
     port: u16,
     handler: Option<RequestHandler>,
     security_filter: Option<Arc<dyn crate::SecurityFilter>>,
+    module: Option<Arc<crate::Module>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     /// Accept-loop task handle. Held so `shutdown()` can AWAIT the loop's end —
     /// the loop owns a clone of the request handler, which (in the NAPI layer)
@@ -97,6 +98,7 @@ impl ReamServer {
             port,
             handler: None,
             security_filter: None,
+            module: None,
             shutdown_tx: None,
             accept_handle: None,
             conn_shutdown_tx: None,
@@ -173,6 +175,12 @@ impl ReamServer {
         self.security_filter = Some(filter);
     }
 
+    /// Ask `module` for an answer before the request handler. Plain HTTP only:
+    /// the middleware it stands for does not see the gRPC calls either.
+    pub fn set_module(&mut self, module: Arc<crate::Module>) {
+        self.module = Some(module);
+    }
+
     /// Register the gRPC handler: from then on, `application/grpc` requests
     /// are served as gRPC calls on this same port (see [`crate::grpc`]).
     pub fn on_grpc(&mut self, handler: crate::GrpcHandler) {
@@ -207,6 +215,7 @@ impl ReamServer {
         let context = Arc::new(ServeContext {
             handler,
             security_filter: self.security_filter.clone(),
+            module: self.module.clone(),
             trusted_proxies: self.trusted_proxies.clone(),
             rate_limiter: self.rate_limiter.clone(),
             stream_registry: self.stream_registry.clone(),
@@ -336,6 +345,7 @@ impl ReamServer {
 struct ServeContext {
     handler: RequestHandler,
     security_filter: Option<Arc<dyn crate::SecurityFilter>>,
+    module: Option<Arc<crate::Module>>,
     trusted_proxies: Arc<TrustedProxies>,
     rate_limiter: Option<Arc<crate::RateLimiter>>,
     stream_registry: StreamRegistry,
@@ -605,7 +615,13 @@ async fn handle_request(
         }
     }
 
-    let mut ream_res = (context.handler)(ream_req).await;
+    // A package's native half stands for its middleware: after the host's own
+    // guards, right where JavaScript would start.
+    let native = context.module.as_ref().and_then(|m| m.ask(&ream_req));
+    let mut ream_res = match native {
+        Some(answer) => answer,
+        None => (context.handler)(ream_req).await,
+    };
 
     // Stitch rate-limit headers onto allowed responses so well-behaved
     // clients can self-throttle.

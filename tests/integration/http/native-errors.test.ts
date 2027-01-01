@@ -73,6 +73,16 @@ describe('native http binding > coded refusals', () => {
     await expect(callNativeAsync(() => server.listen())).rejects.toThrow(errors.E_SERVER_NO_HANDLER)
   })
 
+  it('a native half that cannot be loaded is E_SERVER_NATIVE_MODULE, naming the file', () => {
+    const server = track(new HyperServer(0))
+    expect(() => callNative(() => server.loadModule('/nowhere/x.node', '{}'))).toThrow(
+      errors.E_SERVER_NATIVE_MODULE,
+    )
+    expect(() => callNative(() => server.loadModule('/nowhere/x.node', '{}'))).toThrow(
+      '/nowhere/x.node cannot be loaded',
+    )
+  })
+
   it('a schema that does not parse is E_GRAPHQL_INVALID_SCHEMA', () => {
     expect(() => callNative(() => graphqlSchemaTypes('type {'))).toThrow(
       errors.E_GRAPHQL_INVALID_SCHEMA,

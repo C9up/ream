@@ -22,6 +22,8 @@ urlencoding = "2"
 multer = "3"
 futures-core = "0.3"
 cookie = "0.18"
+# Opening the binary of a package that answers requests natively (module.rs).
+libloading = "0.9"
 futures-util = "0.3"
 tonic = { version = "0.14", default-features = false, features = ["server", "codegen"] }
 # WebSocket framing (RFC 6455): masking, fragmentation, control frames, UTF-8

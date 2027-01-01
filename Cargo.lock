@@ -1050,6 +1050,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libloading",
  "multer",
  "serde",
  "serde_json",

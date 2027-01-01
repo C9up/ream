@@ -6,6 +6,7 @@
  * - server.errorHandler(() => import('#exceptions/handler.js')) — custom exception handler
  */
 
+import type { Container } from '../container/Container.js'
 import { hotReloadCount } from '../dev/hmr.js'
 import {
   E_MIDDLEWARE_ENTRY,
@@ -33,7 +34,30 @@ export type LazyImport<T> = () => Promise<{ default: T }>
 // rest of `never` is assignable from any concrete list. No `any` needed.
 export type ErrorHandlerClass = new (...args: never[]) => ExceptionHandler
 
-export type MiddlewareClassConstructor = new (...args: never[]) => MiddlewareClass
+export interface MiddlewareClassConstructor {
+  new (...args: never[]): MiddlewareClass
+  /** The part of this middleware the server can run before JavaScript: {@link NativeHalf}. */
+  native?(container: Container): Promise<NativeHalf | undefined>
+}
+
+/**
+ * The part of a server middleware that runs in Rust, before JavaScript.
+ *
+ * A package that refuses requests in its own engine can name it here: when its
+ * middleware is the FIRST of `server.use()`, the native server asks the engine
+ * directly, and a request refused there never reaches JavaScript. A request it
+ * lets through goes through the whole middleware as usual, `handle()`
+ * included, so this is a shortcut and never the only check.
+ *
+ * No AdonisJS counterpart: its server is Node's, with nothing under it to run
+ * a middleware in.
+ */
+export interface NativeHalf {
+  /** Path of the package's `.node` binary, which exports `ream_module`. */
+  file: string
+  /** What that module starts with, in a format of the package's own. */
+  config: string
+}
 
 /** What server.use() and router.use() accept: lazy imports or direct functions. */
 export type MiddlewareEntry = LazyImport<MiddlewareClassConstructor> | MiddlewareFunction
@@ -86,6 +110,7 @@ function checkGrpcLimit(name: string, value: number | undefined): void {
 export class Server {
   #router: Router
   #serverMiddleware: MiddlewareFunction[] = []
+  #firstEntry?: MiddlewareEntry
   #errorHandlerImporter?: LazyImport<ErrorHandlerClass>
   #resolvedErrorHandler?: ExceptionHandler
   #trustedProxies: string[] = []
@@ -170,6 +195,7 @@ export class Server {
    */
   use(middleware: MiddlewareEntry[]): this {
     for (const mw of middleware) {
+      this.#firstEntry ??= mw
       this.#serverMiddleware.push(resolveMiddlewareEntry(mw))
     }
     return this
@@ -195,6 +221,18 @@ export class Server {
 
   getServerMiddleware(): MiddlewareFunction[] {
     return [...this.#serverMiddleware]
+  }
+
+  /**
+   * @internal The native half of the first server middleware, if it has one
+   * (read by the Ignitor at boot). Only the first: a request answered natively
+   * skips every middleware, so one further down would silence those before it.
+   */
+  async nativeHalf(container: Container): Promise<NativeHalf | undefined> {
+    const entry = this.#firstEntry
+    if (entry === undefined || isMiddlewareFunction(entry)) return undefined
+    const mod = await entry()
+    return mod.default?.native?.(container)
   }
 
   getErrorHandler(): ExceptionHandler | undefined {

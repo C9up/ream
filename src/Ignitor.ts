@@ -351,6 +351,8 @@ export interface HyperServerLike {
   configureBodyLimits?(config: NativeBodyLimits): void
   /** Optional — same lifecycle as `configureShield`. */
   configureConnections?(config: NativeConnectionConfig): void
+  /** Optional — same lifecycle as `configureShield`. Without it, every middleware runs in JavaScript. */
+  loadModule?(file: string, config: string): void
   listen(): Promise<void>
   port(): Promise<number>
   close(): Promise<void>
@@ -969,16 +971,14 @@ export class Ignitor {
       // Every preload has run: freeze the routes, as upstream's server does
       // when it boots. A faulty route table stops the application here.
       this.#router.commit()
+      const frameworkMiddleware = this.#frameworkServerMiddleware()
       const kernel = createHttpKernel({
         router: this.#router,
         middleware: this.#middleware,
         container: this.#app.container,
         exceptionHandler:
           this.#server.getErrorHandler() ?? new ExceptionHandler(!this.#app.inProduction),
-        serverMiddleware: [
-          ...this.#frameworkServerMiddleware(),
-          ...this.#server.getServerMiddleware(),
-        ],
+        serverMiddleware: [...frameworkMiddleware, ...this.#server.getServerMiddleware()],
         routerMiddleware: this.#router.getRouterMiddleware(),
         devScript: this.#devScript(),
         onError: (error, ctx) => {
@@ -1086,6 +1086,13 @@ export class Ignitor {
       if (typeof httpServer.configureConnections === 'function') {
         const config = nativeConnectionConfig(this.#app.config.get<unknown>('app.http'))
         callNative(() => httpServer.configureConnections?.(config))
+      }
+      // The first server middleware may have a half that runs before
+      // JavaScript. In development the framework's own pages come first, so
+      // there it runs in JavaScript alone.
+      if (typeof httpServer.loadModule === 'function' && frameworkMiddleware.length === 0) {
+        const half = await this.#server.nativeHalf(this.#app.container)
+        if (half) callNative(() => httpServer.loadModule?.(half.file, half.config))
       }
       await callNativeAsync(() => httpServer.listen())
 

@@ -835,6 +835,12 @@ export const E_SERVER_LOCK_POISONED = Object.assign(
 /** The native server's port was read before `listen()`. */
 export const E_SERVER_NOT_STARTED = createError('Server not started', 'E_SERVER_NOT_STARTED')
 
+/** The native half of a server middleware could not be loaded, or speaks another version of the interface. */
+export const E_SERVER_NATIVE_MODULE = createError<[string]>(
+  'Cannot load the native half of the first server middleware: %s',
+  'E_SERVER_NATIVE_MODULE',
+)
+
 /** The native server was started with no request handler. */
 export const E_SERVER_NO_HANDLER = createError(
   'No handler registered. Call onRequest() before listen()',

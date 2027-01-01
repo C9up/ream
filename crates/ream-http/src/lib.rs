@@ -11,6 +11,7 @@ pub mod cookies;
 pub mod grpc;
 pub mod ip;
 pub mod limits;
+pub mod module;
 pub mod multipart;
 pub mod ratelimit;
 pub mod request;
@@ -26,6 +27,7 @@ pub use ip::{
     ip_in_cidr, resolve_client_ip, resolve_client_ips, InvalidProxyEntry, TrustedProxies,
 };
 pub use limits::{BodyLimit, BodyLimits, ConnectionLimits, MultipartCounts};
+pub use module::Module;
 pub use multipart::{
     extract_boundary, parse_multipart, MultipartError, MultipartField, MultipartFilePayload,
     MultipartPayload,

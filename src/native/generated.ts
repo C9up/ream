@@ -333,6 +333,12 @@ export declare class HyperServer {
    * when the server starts. Calling after `listen()` has no effect.
    */
   configureShield(config: NapiShieldConfig): void
+  /**
+   * Load the native half of a package's middleware from its binary, and ask
+   * it before JavaScript. Must be called BEFORE `listen()`. Throws, with the
+   * reason, when the file is not a module this server can run.
+   */
+  loadModule(file: string, config: string): void
   /** Start the HTTP server. */
   listen(): Promise<void>
   /** Get the actual bound port. */

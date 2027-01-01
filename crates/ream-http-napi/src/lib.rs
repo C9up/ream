@@ -514,6 +514,7 @@ pub struct HyperServer {
     grpc_cancel: Arc<std::sync::Mutex<Option<Arc<GrpcCancel>>>>,
     server: Arc<TokioMutex<Option<ream_http::ReamServer>>>,
     shield: Arc<std::sync::Mutex<Option<ShieldConfig>>>,
+    module: std::sync::Mutex<Option<Arc<ream_http::Module>>>,
     trusted_proxies: Arc<std::sync::Mutex<TrustedProxies>>,
     body_limits: Arc<std::sync::Mutex<BodyLimits>>,
     connection_limits: Arc<std::sync::Mutex<ConnectionLimits>>,
@@ -575,6 +576,7 @@ impl HyperServer {
                 grpc_cancel: Arc::new(std::sync::Mutex::new(None)),
                 server: Arc::new(TokioMutex::new(None)),
                 shield: Arc::new(std::sync::Mutex::new(None)),
+                module: std::sync::Mutex::new(None),
                 trusted_proxies: Arc::new(std::sync::Mutex::new(TrustedProxies::default())),
                 body_limits: Arc::new(std::sync::Mutex::new(BodyLimits::default())),
                 connection_limits: Arc::new(std::sync::Mutex::new(ConnectionLimits::default())),
@@ -911,6 +913,17 @@ impl HyperServer {
         Ok(())
     }
 
+    /// Load the native half of a package's middleware from its binary, and ask
+    /// it before JavaScript. Must be called BEFORE `listen()`. Throws, with the
+    /// reason, when the file is not a module this server can run.
+    #[napi]
+    pub fn load_module(&self, file: String, config: String) -> napi::Result<()> {
+        let module = ream_http::Module::load(&file, &config)
+            .map_err(|reason| coded("E_SERVER_NATIVE_MODULE", reason))?;
+        *self.module.lock().map_err(|_| poisoned("Module"))? = Some(Arc::new(module));
+        Ok(())
+    }
+
     /// Start the HTTP server.
     #[napi]
     pub async fn listen(&self) -> napi::Result<()> {
@@ -950,6 +963,11 @@ impl HyperServer {
         srv.set_grpc_limits(grpc_limits);
         srv.set_stream_registry(self.stream_registry.clone());
         srv.set_websockets(self.websockets.clone());
+
+        let module = self.module.lock().map_err(|_| poisoned("Module"))?.clone();
+        if let Some(module) = module {
+            srv.set_module(module);
+        }
 
         // Wire the shield filter if the JS side configured it before boot.
         // No call → no filter installed (server runs with `NoopFilter`).
