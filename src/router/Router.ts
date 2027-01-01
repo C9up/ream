@@ -43,13 +43,9 @@ export interface SignedUrlOptions {
 // ─── Types ──────────────────────────────────────────────────
 
 /**
- * A route handler. Whatever it returns is awaited and dropped — the response
- * is written through `ctx.response`.
- *
- * `unknown`, not `Promise<void> | void`: a bare `void` return type accepts a
- * function returning anything, but a UNION containing it does not, so
- * `router.get('/x', () => 'ok')` was a type error for returning a value the
- * kernel already ignores.
+ * A route handler. It answers through `ctx.response`, or returns the body:
+ * `router.get('/x', () => ({ ok: true }))`. A returned value is sent only when
+ * the handler wrote nothing itself, as in AdonisJS.
  */
 export type RouteHandlerFunction = (ctx: HttpContext) => unknown
 

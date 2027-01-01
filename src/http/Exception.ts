@@ -296,7 +296,7 @@ export type HttpError = {
 }
 
 /** Renders an HTML error page for a status (AdonisJS `StatusPageRenderer`). */
-export type StatusPageRenderer = (error: HttpError, ctx: HttpContext) => Promise<string> | string
+export type StatusPageRenderer = (error: HttpError, ctx: HttpContext) => unknown
 
 /** A constructor usable in `instanceof` for {@link ExceptionHandler.ignoreExceptions}. */
 export type ExceptionClass = new (...args: never[]) => Error
@@ -417,7 +417,9 @@ export class ExceptionHandler extends Macroable {
     }
     if (error.help) payload.help = error.help
     if (this.isDebuggingEnabled(ctx) && error.stack) payload.stack = error.stack
-    ctx.response.status(error.status).json({ error: payload })
+    // NAMED DEVIATION: the type a failing handler chose (a PDF, a CSV) does not
+    // describe its error, where upstream leaves it on the JSON.
+    ctx.response.status(error.status).type('application/json').json({ error: payload })
   }
 
   /** Render an error as a JSON:API document. */
@@ -442,6 +444,11 @@ export class ExceptionHandler extends Macroable {
       const renderer = this.#expandStatusPages()[error.status]
       if (renderer) {
         const html = await renderer(error, ctx)
+        // A renderer that wrote the response itself returns nothing to send.
+        if (html === undefined || html === ctx.response) {
+          ctx.response.safeStatus(error.status)
+          return
+        }
         ctx.response.status(error.status).type('text/html; charset=utf-8').send(html)
         return
       }
@@ -458,7 +465,7 @@ export class ExceptionHandler extends Macroable {
 
   /** Render per-field validation failures as JSON. */
   async renderValidationErrorAsJSON(error: HttpError, ctx: HttpContext): Promise<void> {
-    ctx.response.status(error.status).json({ errors: error.messages })
+    ctx.response.status(error.status).type('application/json').json({ errors: error.messages })
   }
 
   /** Render per-field validation failures as a JSON:API document. */

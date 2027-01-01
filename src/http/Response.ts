@@ -11,6 +11,8 @@ import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
+import { Readable } from 'node:stream'
+import { RuntimeException } from '@c9up/flare'
 import { durationToSeconds } from '../helpers/duration.js'
 import { toErrnoException } from '../helpers/errors.js'
 import { etag, matchesIfNoneMatch } from './etag.js'
@@ -192,8 +194,24 @@ export function cookieDefaultsFromConfig(block: unknown): CookieOptions {
   return merged
 }
 
+/** The chunks of a web stream, cancelled when the reader stops early. */
+async function* chunksOf(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader()
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return
+      yield value
+    }
+  } finally {
+    await reader.cancel()
+  }
+}
+
 export class Response extends Macroable {
   #status = 200
+  /** Whether a status was chosen, 200 included: `safeStatus` then leaves it. */
+  #explicitStatus = false
   /** A body still being drained by {@link stream}; awaited by {@link finish}. */
   #pendingStream: Promise<void> | undefined
   /** The detached chunk pump, when one is running. See {@link streamed}. */
@@ -203,6 +221,10 @@ export class Response extends Macroable {
   #headers: Record<string, string> = {}
   #cookies: string[] = []
   #body = ''
+  /** The body sent is null, undefined or '': a 204 unless a status was chosen. */
+  #sentEmpty = false
+  /** The content type `send()` or `json()` inferred, which a later body may replace. */
+  #inferredType?: string
   readonly #finishCallbacks: Array<(err: Error | null) => void> = []
   #finished = false
   /**
@@ -242,15 +264,13 @@ export class Response extends Macroable {
   /** Set the HTTP status code. Chainable. */
   status(code: number): this {
     this.#status = code
+    this.#explicitStatus = true
     return this
   }
 
-  /** Set status only if not already set (still 200). */
+  /** Set the status unless one was already chosen, an explicit 200 included. */
   safeStatus(code: number): this {
-    if (this.#status === 200) {
-      this.#status = code
-    }
-    return this
+    return this.#explicitStatus ? this : this.status(code)
   }
 
   // ─── Headers ──────────────────────────────────────────────
@@ -338,9 +358,12 @@ export class Response extends Macroable {
 
   // ─── Body ─────────────────────────────────────────────────
 
-  /** Send a JSON response. Sets content-type and stringifies. */
+  /**
+   * Send a JSON response. A content type the handler chose is kept
+   * (`type('application/vnd.api+json').json(document)`), as upstream does.
+   */
   json(data: unknown): void {
-    this.#headers['content-type'] = 'application/json'
+    this.#inferType('application/json')
     this.#setBody(safeStringify(data))
     this.#finished = true
   }
@@ -377,34 +400,74 @@ export class Response extends Macroable {
     this.#finished = true
   }
 
-  /** Send a response body. Auto-detects content type if not set. */
+  /**
+   * Send a response body, whatever its type, as upstream serialises it.
+   *
+   * The content type is inferred unless one was chosen. An empty body (`null`,
+   * `undefined`, `''`) answers 204 unless a status was chosen. A web `Response`
+   * brings its status, headers and body. A function or a symbol is refused.
+   */
   send(data: unknown): void {
-    if (typeof data === 'string') {
-      if (!this.#headers['content-type']) {
-        // AdonisJS parity: an HTML-looking string (opens with `<`) is served as
-        // `text/html`; a plain string as `text/plain` — not everything forced to
-        // HTML (which mislabels plain text and JSON/CSV/robots.txt bodies).
-        this.#headers['content-type'] = data.trimStart().startsWith('<')
-          ? 'text/html; charset=utf-8'
-          : 'text/plain; charset=utf-8'
-      }
+    if (data === null || data === undefined || data === '') {
+      this.#setBody('')
+      this.#sentEmpty = true
+    } else if (typeof data === 'string') {
+      // An HTML-looking string (opens with `<`) is served as `text/html`, a
+      // plain one as `text/plain`.
+      this.#inferType(
+        data.trimStart().startsWith('<') ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
+      )
       this.#setBody(data)
-    } else if (Buffer.isBuffer(data)) {
-      // Without this branch a Buffer would hit the `typeof === 'object'`
-      // path and be JSON-stringified into `{"type":"Buffer","data":[...]}`
-      // — every binary asset (PNG, PDF, ...) would arrive corrupted.
-      this.sendBuffer(data)
-      return
-    } else if (typeof data === 'object' && data !== null) {
-      this.#headers['content-type'] = 'application/json'
+    } else if (data instanceof Uint8Array) {
+      // Without this branch binary data would be JSON-stringified, and every
+      // image or PDF would arrive corrupted.
+      this.sendBuffer(
+        Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength),
+      )
+    } else if (data instanceof globalThis.Response) {
+      this.#sendWebResponse(data)
+    } else if (data instanceof Date || data instanceof RegExp) {
+      this.#inferType('text/plain; charset=utf-8')
+      this.#setBody(data instanceof Date ? data.toISOString() : String(data))
+    } else if (typeof data === 'object') {
+      this.#inferType('application/json')
       this.#setBody(safeStringify(data))
-    } else if (data !== undefined && data !== null) {
-      if (!this.#headers['content-type']) {
-        this.#headers['content-type'] = 'text/plain'
-      }
+    } else if (typeof data === 'function' || typeof data === 'symbol') {
+      throw new RuntimeException(`Cannot serialize "${typeof data}" to HTTP response`)
+    } else {
+      this.#inferType('text/plain')
       this.#setBody(String(data))
     }
     this.#finished = true
+  }
+
+  /** Copy a web `Response`: its headers, its cookies, its status and its body. */
+  #sendWebResponse(response: globalThis.Response): void {
+    response.headers.forEach((value, key) => {
+      if (key !== 'set-cookie') this.header(key, value)
+    })
+    for (const cookie of response.headers.getSetCookie()) this.append('set-cookie', cookie)
+    this.safeStatus(response.status)
+    // `finish()` awaits the stream; a failure while reading answers 500 there.
+    if (response.body !== null) void this.stream(Readable.from(chunksOf(response.body)))
+  }
+
+  /** Set the content type of the body being sent, unless the handler chose one. */
+  #inferType(type: string): void {
+    const current = this.#headers['content-type']
+    if (current && current !== this.#inferredType) return
+    this.#headers['content-type'] = type
+    this.#inferredType = type
+  }
+
+  /**
+   * @internal Send what a route handler returned (AdonisJS `useReturnValue`):
+   * nothing when the handler already answered, or returned `undefined` or the
+   * response itself.
+   */
+  sendReturnValue(value: unknown): void {
+    if (value === undefined || value === this || this.#finished || this.hasLazyBody) return
+    this.send(value)
   }
 
   /**
@@ -424,6 +487,7 @@ export class Response extends Macroable {
     }
     this.#headers['x-ream-body-encoding'] = 'base64'
     this.#body = buffer.toString('base64')
+    this.#sentEmpty = false
     this.#finished = true
   }
 
@@ -456,6 +520,9 @@ export class Response extends Macroable {
   #setBody(body: string): void {
     this.#assertBodyFits(Buffer.byteLength(body, 'utf8'))
     this.#body = body
+    this.#sentEmpty = false
+    // Text from here on: an error page that replaces a binary body is not base64.
+    delete this.#headers['x-ream-body-encoding']
   }
 
   #assertBodyFits(bytes: number): void {
@@ -470,7 +537,7 @@ export class Response extends Macroable {
 
   /** Send 204 No Content. */
   noContent(): void {
-    this.#status = 204
+    this.status(204)
     this.#body = ''
     this.#finished = true
   }
@@ -865,9 +932,20 @@ export class Response extends Macroable {
     this.#finalised = true
     this.setRequestId()
     const pending = this.#pendingStream
-    if (pending === undefined) return
-    this.#pendingStream = undefined
-    await pending
+    if (pending !== undefined) {
+      this.#pendingStream = undefined
+      await pending
+    }
+    if (this.#sentEmpty) this.safeStatus(204)
+    // These statuses carry no body (RFC 9110 §6.4.1): upstream drops it with
+    // the headers that describe it.
+    if (this.#status === 204 || this.#status === 304) {
+      this.#body = ''
+      for (const name of ['content-type', 'content-length', 'transfer-encoding']) {
+        delete this.#headers[name]
+      }
+      delete this.#headers['x-ream-body-encoding']
+    }
   }
 
   /**

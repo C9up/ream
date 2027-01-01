@@ -517,7 +517,7 @@ export function createHttpKernel(
                   await routeHandler(openWebSocket(c, config.webSocketHub?.()))
                 }
               : async (c) => {
-                  await routeHandler(c)
+                  c.response.sendReturnValue(await routeHandler(c))
                 },
             {
               guards,
@@ -556,6 +556,8 @@ export function createHttpKernel(
       // pipeline itself.
       const fullPipeline = composeMiddleware([...serverMw, coreHandler], respondToError)
       await HttpContext.run(ctx, () => fullPipeline(ctx, async () => {}))
+      // Sealed before it is reported: this is what settles a 204.
+      await ctx.response.finish()
 
       ctx.events?.emit('http:response', {
         id: correlationId,
@@ -609,7 +611,7 @@ export function createHttpKernel(
 function createControllerHandler(
   controller: { target: AnyConstructor; method: string },
   container?: Container,
-): (ctx: HttpContext) => Promise<void> {
+): (ctx: HttpContext) => Promise<unknown> {
   return async (ctx: HttpContext) => {
     // Through the REQUEST resolver when there is one: a controller taking
     // `HttpContext` as a dependency must get this request's, not a stale one.
@@ -622,7 +624,7 @@ function createControllerHandler(
     if (typeof method !== 'function') {
       throw new E_CONTROLLER_METHOD_NOT_FOUND([controller.method, controller.target.name])
     }
-    await Reflect.apply(method, instance, [ctx])
+    return await Reflect.apply(method, instance, [ctx])
   }
 }
 
