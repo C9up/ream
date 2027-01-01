@@ -966,6 +966,9 @@ export class Ignitor {
       // request through the factory.
       // Created with the server below; the kernel reads it per request.
       let webSocketHub: WebSocketHub | undefined
+      // Every preload has run: freeze the routes, as upstream's server does
+      // when it boots. A faulty route table stops the application here.
+      this.#router.commit()
       const kernel = createHttpKernel({
         router: this.#router,
         middleware: this.#middleware,
@@ -1507,6 +1510,7 @@ export class Ignitor {
    * kernel per call would discard its compiled-pipeline cache every time.
    */
   getKernel(): (request: HttpKernelRequest) => Promise<HttpKernelResponse> {
+    this.#router.commit()
     this.#kernel ??= createHttpKernel({
       router: this.#router,
       middleware: this.#middleware,

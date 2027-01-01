@@ -1018,6 +1018,8 @@ export class Router extends Macroable {
   #nameIndex: Map<string, RouteDefinition> = new Map()
   /** Whether the index needs rebuilding. */
   #indexDirty = true
+  /** The route table `commit()` froze; undefined until then. */
+  #committedRoutes?: RouteDefinition[]
 
   /** Predefined param matchers. */
   readonly matchers = matchers
@@ -1342,15 +1344,26 @@ export class Router extends Macroable {
 
   // ─── Global matchers ──────────────────────────────────────
 
-  /** Set a global param matcher (applied to all routes). */
+  /** Set a global param matcher (applied to all routes). Ignored once committed. */
   where(param: string, matcher: ParamMatcher | RegExp | string): this {
+    if (this.commited) return this
     this.#globalMatchers[param] = compileMatcher(matcher)
     return this
   }
 
   // ─── Route matching ───────────────────────────────────────
 
-  /** Build route indexes for fast matching. Called lazily on first match. */
+  /** Build the index if a route changed since the last build. Never once committed. */
+  #ensureIndex(): void {
+    if (this.#committedRoutes === undefined && this.#indexDirty) this.#buildIndex()
+  }
+
+  /** The routes the application answers: the frozen table once committed. */
+  #table(): RouteDefinition[] {
+    return this.#committedRoutes ?? this.#routes
+  }
+
+  /** Build route indexes for fast matching. */
   #buildIndex(): void {
     this.#staticIndex.clear()
     this.#paramIndex.clear()
@@ -1449,7 +1462,7 @@ export class Router extends Macroable {
     host?: string,
     options: { webSocket?: boolean } = {},
   ): MatchResult | undefined {
-    if (this.#indexDirty) this.#buildIndex()
+    this.#ensureIndex()
     if (options.webSocket === true && method === 'GET') {
       const socket = this.#matchIndexed(WEBSOCKET_INDEX, path, host)
       if (socket !== undefined) return socket
@@ -1563,7 +1576,7 @@ export class Router extends Macroable {
    * segments, and throws on an unknown name or a missing required param.
    */
   urlFor(name: string, params?: Record<string, string>): string {
-    if (this.#indexDirty) this.#buildIndex()
+    this.#ensureIndex()
     const route = this.#nameIndex.get(name)
     if (!route) {
       // The registered names are not listed: `urlFor()` runs during a
@@ -1635,7 +1648,7 @@ export class Router extends Macroable {
    * the server. Powers the aurora client URL helper.
    */
   namedManifest(): Record<string, string> {
-    if (this.#indexDirty) this.#buildIndex()
+    this.#ensureIndex()
     const manifest: Record<string, string> = {}
     for (const [name, route] of this.#nameIndex) {
       manifest[name] = route.path
@@ -1651,7 +1664,7 @@ export class Router extends Macroable {
    * stays the lighter name → path map.
    */
   namedRoutes(): Record<string, { path: string; methods: string[] }> {
-    if (this.#indexDirty) this.#buildIndex()
+    this.#ensureIndex()
     const routes: Record<string, { path: string; methods: string[] }> = {}
     for (const [name, route] of this.#nameIndex) {
       routes[name] = { path: route.path, methods: [route.method] }
@@ -1667,7 +1680,7 @@ export class Router extends Macroable {
    * the caller decides where to persist it.
    */
   generateTypes(): string {
-    if (this.#indexDirty) this.#buildIndex()
+    this.#ensureIndex()
     const names = [...this.#nameIndex.keys()].sort()
     if (names.length === 0) {
       return 'export type RouteName = never\nexport interface RouteParams {}\n'
@@ -1692,10 +1705,10 @@ export class Router extends Macroable {
    * Returns null when nothing matches. Soft-deleted routes are ignored.
    */
   find(identifier: string): RouteDefinition | null {
-    if (this.#indexDirty) this.#buildIndex()
+    this.#ensureIndex()
     const byName = this.#nameIndex.get(identifier)
     if (byName) return byName
-    return this.#routes.find((route) => !route.deleted && route.path === identifier) ?? null
+    return this.#table().find((route) => !route.deleted && route.path === identifier) ?? null
   }
 
   /** Like {@link find} but throws when the route is absent (AdonisJS `findOrFail`). */
@@ -1714,7 +1727,7 @@ export class Router extends Macroable {
 
   /** Get all registered (non-deleted) routes (for OpenAPI generation, introspection). */
   getRoutes(): RouteDefinition[] {
-    return this.#routes.filter((route) => !route.deleted)
+    return this.#table().filter((route) => !route.deleted)
   }
 
   /**
@@ -1794,17 +1807,22 @@ export class Router extends Macroable {
   /**
    * Freeze the route table and build the lookup index (AdonisJS `commit`).
    *
-   * The index is built lazily on the first `match()`, so this is only needed
-   * to pay that cost up front — at the end of boot rather than inside the
-   * first request.
+   * The Ignitor calls it once the preloads have run, before the server
+   * listens, so a duplicate route or an unknown controller stops the boot
+   * instead of failing the first request. A route declared afterwards is
+   * never served, as upstream: its server commits once at boot and a second
+   * `commit()` does nothing.
    */
   commit(): void {
+    if (this.commited) return
     this.#buildIndex()
+    this.#committedRoutes = this.#routes
+    this.#routes = []
   }
 
-  /** Whether the lookup index has been built (AdonisJS `commited`). */
+  /** Whether the route table is frozen (AdonisJS `commited`). */
   get commited(): boolean {
-    return !this.#indexDirty
+    return this.#committedRoutes !== undefined
   }
 
   /**
@@ -1815,6 +1833,7 @@ export class Router extends Macroable {
    */
   clear(): void {
     this.#routes = []
+    this.#committedRoutes = undefined
     this.#routerMiddleware = []
     this.#namedMiddleware.clear()
     this.#controllers.clear()
@@ -1823,7 +1842,7 @@ export class Router extends Macroable {
   }
 
   get routeCount(): number {
-    return this.#routes.length
+    return this.#table().length
   }
 
   // ─── Internals ────────────────────────────────────────────

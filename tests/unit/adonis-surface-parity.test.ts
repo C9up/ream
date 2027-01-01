@@ -46,24 +46,64 @@ describe('Router introspection (AdonisJS parity)', () => {
     expect(scoped.usingDomains).toBe(true)
   })
 
-  it('commit() builds the lookup index up front', () => {
+  it('commit() freezes the route table', () => {
     const router = new Router()
-    router.get('/a', () => {})
-
-    // The index is lazy, so this only moves the cost from the first request to
-    // the end of boot.
+    router.get('/a', () => {}).as('a')
+    expect(router.match('GET', '/a')).toBeDefined()
+    // Matching builds the index, it does not freeze anything.
     expect(router.commited).toBe(false)
+
     router.commit()
     expect(router.commited).toBe(true)
+
+    router.get('/b', () => {}).as('b')
+    router
+      .group(() => {
+        router.get('/c', () => {})
+      })
+      .prefix('/late')
+    router.resource('posts', class {})
+    router.commit()
+
+    expect(router.match('GET', '/a')).toBeDefined()
+    expect(router.match('GET', '/b')).toBeUndefined()
+    expect(router.match('GET', '/late/c')).toBeUndefined()
+    expect(router.match('GET', '/posts')).toBeUndefined()
+    expect(router.has('b')).toBe(false)
+    expect(router.getRoutes().map((route) => route.path)).toEqual(['/a'])
+    expect(router.routeCount).toBe(1)
   })
 
-  it('registering a route invalidates the index again', () => {
+  it('a global matcher set after commit() changes nothing', () => {
+    const router = new Router()
+    router.get('/users/:id', () => {})
+    router.commit()
+    router.where('id', /^[0-9]+$/)
+    expect(router.match('GET', '/users/abc')).toBeDefined()
+  })
+
+  it('clear() thaws the table, for a reload', () => {
     const router = new Router()
     router.get('/a', () => {})
     router.commit()
-
+    router.clear()
     router.get('/b', () => {})
     expect(router.commited).toBe(false)
+    expect(router.match('GET', '/a')).toBeUndefined()
+    expect(router.match('GET', '/b')).toBeDefined()
+  })
+
+  it('a route declared last with a wildcard leaves the others first', () => {
+    const router = new Router()
+    router.get('/about', () => {}).as('about')
+    router.get('/posts/:id', () => {}).as('post')
+    router.get('/*', () => {}).as('page')
+    router.commit()
+    expect(router.match('GET', '/about')?.route.name).toBe('about')
+    expect(router.match('GET', '/posts/4')?.route.name).toBe('post')
+    const page = router.match('GET', '/shop/summer/sale')
+    expect(page?.route.name).toBe('page')
+    expect(page?.params['*']).toEqual(['shop', 'summer', 'sale'])
   })
 })
 
