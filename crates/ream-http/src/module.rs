@@ -6,13 +6,14 @@
 //! the package and Ream be built by different Rust compilers.
 //!
 //! Neither side depends on the other: Ream knows no package by name, and a
-//! package writes these types out instead of importing them. So change one
-//! below and [`VERSION`] must change with it.
+//! package writes these types out instead of importing them. They only ever
+//! grow: a new field goes at the end of its type and raises [`VERSION`], what
+//! is there never moves. A package built for an earlier version keeps working.
 
 use crate::{ReamRequest, ReamResponse};
 use std::ffi::c_void;
 
-/// Raised whenever a type of this interface changes.
+/// Raised whenever a type of this interface gains a field.
 pub const VERSION: u32 = 1;
 
 /// The symbol a module exports: `extern "C" fn() -> *const Table`.
@@ -134,8 +135,9 @@ impl Module {
     }
 
     /// # Safety
-    /// `table` is null, or points to a `u32` version and, when that is
-    /// [`VERSION`], to a [`Table`] valid for the life of the process.
+    /// `table` is null, or points to a `u32` version and, when that is between
+    /// 1 and [`VERSION`], to the [`Table`] of that version, valid for the life
+    /// of the process.
     unsafe fn start(table: *const Table, config: &str) -> Result<Self, String> {
         unsafe extern "C" fn fail(sink: *mut c_void, reason: Str) {
             // SAFETY: `sink` is the `String` below, lent for the call.
@@ -146,12 +148,12 @@ impl Module {
         }
         // SAFETY: not null, and the version comes first in every layout.
         let version = unsafe { *table.cast::<u32>() };
-        if version != VERSION {
+        if version == 0 || version > VERSION {
             return Err(format!(
-                "it speaks version {version} of the module interface, this Ream version {VERSION}: update both packages"
+                "it needs version {version} of the module interface, this Ream has version {VERSION}: update Ream"
             ));
         }
-        // SAFETY: same version, hence same layout.
+        // SAFETY: a version this Ream knows; every one so far has this layout.
         let table: &'static Table = unsafe { &*table };
         let mut reason = String::new();
         let sink = std::ptr::from_mut(&mut reason).cast::<c_void>();
@@ -344,11 +346,14 @@ mod tests {
     }
 
     #[test]
-    fn another_version_is_refused_before_anything_else_is_read() {
-        static OTHER: u32 = VERSION + 1;
-        // SAFETY: a version alone, which is all that may be read of it.
-        let error = unsafe { Module::start((&raw const OTHER).cast(), "") }.err();
-        assert!(error.is_some_and(|e| e.contains("version 2 of the module interface")));
+    fn a_later_version_is_refused_before_anything_else_is_read() {
+        static UNKNOWN: [u32; 2] = [0, VERSION + 1];
+        for version in &UNKNOWN {
+            // SAFETY: a version alone, which is all that may be read of it.
+            let error = unsafe { Module::start(std::ptr::from_ref(version).cast(), "") }.err();
+            let needs = format!("it needs version {version} of the module interface");
+            assert!(error.is_some_and(|e| e.starts_with(&needs)));
+        }
     }
 
     #[test]
