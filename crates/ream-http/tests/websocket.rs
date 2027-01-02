@@ -366,10 +366,14 @@ async fn a_client_answering_pings_stays_open() {
         .send(Message::Text("still here".into()))
         .await
         .unwrap();
-    assert_eq!(
-        client.next().await.unwrap().unwrap(),
-        Message::Text("still here".into())
-    );
+    // One more ping may have left before the echo.
+    let echo = loop {
+        match client.next().await.unwrap().unwrap() {
+            Message::Ping(_) => {}
+            other => break other,
+        }
+    };
+    assert_eq!(echo, Message::Text("still here".into()));
     assert!(matches!(next_event(&mut h.events).await, Seen::Message(..)));
 }
 

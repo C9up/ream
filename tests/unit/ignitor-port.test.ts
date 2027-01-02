@@ -43,21 +43,22 @@ function mockFactory() {
 }
 
 /**
- * A port the system reports free. Outside production the Ignitor moves to the
- * next port when the one asked for is taken, so a fixed number made these tests
- * fail whenever another process held it (even as the source port of an
- * outgoing connection).
+ * A free port. Outside production the Ignitor moves to the next port when the
+ * one asked for is taken, so a fixed number made these tests fail whenever
+ * another process held it. It is drawn below the range the system hands out by
+ * itself: a test running in parallel took one of those between this probe and
+ * the start.
  */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.once('error', reject)
-    probe.listen(0, 'localhost', () => {
-      const address = probe.address()
-      const port = typeof address === 'object' && address !== null ? address.port : 0
-      probe.close(() => resolve(port))
+async function freePort(): Promise<number> {
+  for (;;) {
+    const port = 20_000 + Math.floor(Math.random() * 10_000)
+    const free = await new Promise<boolean>((resolve) => {
+      const probe = createServer()
+      probe.once('error', () => resolve(false))
+      probe.listen(port, () => probe.close(() => resolve(true)))
     })
-  })
+    if (free) return port
+  }
 }
 
 const previousPort = process.env.PORT
